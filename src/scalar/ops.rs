@@ -73,6 +73,31 @@ impl<'t> Neg for Var<'t> {
     }
 }
 
+/// Implements `Var ∘ f64` and `f64 ∘ Var` by recording the plain number as a
+/// constant leaf and reusing the `Var ∘ Var` rule. The constant's gradient is
+/// computed but never read.
+macro_rules! impl_scalar_operands {
+    ($($trait:ident :: $method:ident),* $(,)?) => {$(
+        impl<'t> $trait<f64> for Var<'t> {
+            type Output = Var<'t>;
+
+            fn $method(self, rhs: f64) -> Var<'t> {
+                $trait::$method(self, self.tape.var(rhs))
+            }
+        }
+
+        impl<'t> $trait<Var<'t>> for f64 {
+            type Output = Var<'t>;
+
+            fn $method(self, rhs: Var<'t>) -> Var<'t> {
+                $trait::$method(rhs.tape.var(self), rhs)
+            }
+        }
+    )*};
+}
+
+impl_scalar_operands!(Add::add, Sub::sub, Mul::mul, Div::div);
+
 impl<'t> Var<'t> {
     /// `a^p` for a constant exponent; local derivative `p·a^(p−1)`.
     ///
@@ -315,5 +340,17 @@ mod tests {
         let tiny = t.var(-50.0).softplus().value();
         // ln(1 + e^-50) ≈ e^-50, a naive ln(1 + x) would round to 0.
         assert!((tiny - (-50.0_f64).exp()).abs() < 1e-30, "{tiny}");
+    }
+
+    #[test]
+    fn scalar_operands_on_either_side() {
+        let t = Tape::new();
+        let x = t.var(4.0);
+        assert_eq!((x + 1.0).value(), 5.0);
+        assert_eq!((1.0 - x).value(), -3.0);
+        assert_eq!((x * 0.5).value(), 2.0);
+        assert_eq!((2.0 / x).value(), 0.5);
+        assert_gradients(|_, v| 3.0 * v[0] * v[0] - 2.0 / v[0] + 1.0, &[1.3]);
+        assert_gradients(|_, v| (v[0] - 0.5) / 4.0, &[-0.7]);
     }
 }
