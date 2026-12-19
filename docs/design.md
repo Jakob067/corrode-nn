@@ -85,3 +85,76 @@ such as `relu` at 0.
 `src/rng.rs` implements SplitMix64 and Box–Muller ourselves instead of using
 the `rand` crate, so that a fixed seed gives identical weights and identical
 training curves no matter which dependency versions are installed.
+
+## 4. Tensors (milestone 2)
+
+### Storage
+
+A `Tensor` is an owned, contiguous, row-major `Vec<f64>` plus a shape. There
+are no strides and no views. Views (zero-copy transpose or slicing) save
+copies, but then every kernel must handle arbitrary strides. We copy instead
+and keep each kernel a simple loop over contiguous memory. Views can come back
+in milestone 5 if profiling shows the copies matter.
+
+The element type is `f64`. Finite-difference gradient checks need it: in
+`f32` the round-off term `ε/h` alone is about `1e-3`, so a check could not
+tell a subtly wrong backward rule from noise. PyTorch's `gradcheck` also
+requires double precision. A generic float type is a milestone 5 question.
+
+### Tape
+
+The tensor tape reuses the scalar design (section 1): an arena of nodes in
+creation order, `Var<'t>` handles, and one reverse sweep. Each node holds a
+`Tensor` value. Gradients are `Vec<Option<Tensor>>`, allocated only when
+something flows into a node. `None` plays the role of the exact-zero skip,
+so unused branches neither cost time nor produce `0 · ∞`.
+
+### Broadcasting and its backward pass ("unbroadcast")
+
+Binary elementwise ops follow NumPy broadcasting. Shapes are right-aligned,
+and each pair of dimensions must be equal or contain a 1. A size-1 (or
+missing) dimension is repeated to match.
+
+Broadcasting copies one input element to many output positions: a fan-out.
+By the multivariate chain rule, the gradients of all copies add up. So if
+`a` (shape `s_a`) was broadcast to the output shape `s_y`, then
+
+```text
+∂L/∂a = sum_to_shape(∂L/∂y ⊙ ∂y/∂a, s_a)
+```
+
+where `sum_to_shape` sums over the leading axes that `a` lacked and over
+every axis where `a` had size 1. For `y = x + b` with `x: [N, D]` and
+`b: [D]`, this gives `∂L/∂b = Σ_n ∂L/∂y[n, :]`, the familiar bias gradient.
+
+### Matrix multiply
+
+For `C = A·B` with `A: [M, K]`, `B: [K, N]`, `C_ij = Σ_k A_ik B_kj`:
+
+```text
+∂L/∂A_ik = Σ_j G_ij B_kj      ⇒  ∂L/∂A = G · Bᵀ    ([M, N]·[N, K])
+∂L/∂B_kj = Σ_i A_ik G_ij      ⇒  ∂L/∂B = Aᵀ · G    ([K, M]·[M, N])
+```
+
+where `G = ∂L/∂C`. The forward kernel uses i-k-j loop order, so the inner
+loop runs over contiguous rows of both `B` and `C`.
+
+### Softmax family (along the last axis)
+
+*Log-softmax.* `y_i = x_i − lse(x)` with
+`lse(x) = m + ln Σ_j e^(x_j − m)` and `m = max_j x_j`. Subtracting `m` means
+every exponent is `≤ 0`, so nothing overflows and the largest term is exactly
+`1`, so the sum is `≥ 1` and the log is safe. Since `∂lse/∂x_j = s_j` (the
+softmax),
+
+```text
+∂y_i/∂x_j = δ_ij − s_j   ⇒   dx_j = g_j − s_j · Σ_i g_i,   s = exp(y)
+```
+
+*Softmax.* `∂s_i/∂x_j = s_i (δ_ij − s_j)`, so
+`dx_j = s_j · (g_j − Σ_i g_i s_i)`.
+
+*Cross-entropy from logits.* `CE = −mean_n log_softmax(z_n)[t_n]` is built
+from `log_softmax`, `pick` (select one entry per row) and `mean`, with no
+fused kernel, so the autograd engine has to get it right on its own. The tests
+check the result against the closed form `∂CE/∂z = (softmax(z) − onehot(t)) / N`.

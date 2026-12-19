@@ -32,3 +32,40 @@ Observations:
   milestone 2 (tensor ops: one node per matrix multiply, not per scalar).
 * The full two-moons training run (200 points, 301 steps) takes about 190 ms
   in `--release` (`cargo run --release --example moons`).
+
+## Milestone 2: tensor autograd baseline (2026-12-19)
+
+Benchmark: `benches/tensor.rs`. Same machine; times are criterion medians.
+
+### Matmul kernel (forward only, i-k-j loop order, `f64`, single thread)
+
+| Size | Time | Throughput |
+|---|---|---|
+| 64 × 64 · 64 × 64 | 26.6 µs | 19.7 GFLOP/s |
+| 128 × 128 · 128 × 128 | 195.2 µs | 21.5 GFLOP/s |
+| 256 × 256 · 256 × 256 | 1.92 ms | 17.5 GFLOP/s |
+
+The compiler auto-vectorises the contiguous inner loop well. The drop at 256
+(each matrix is 512 KiB) is where the lack of cache blocking starts to
+show. That is the first target for milestone 5.
+
+### Training steps (forward + loss + backward)
+
+| Benchmark | Time |
+|---|---|
+| `tensor_mlp_2-16-16-1_batch100_step` (MSE) | 46.0 µs |
+| scalar engine, same network and batch (BCE, milestone 1) | 256.6 µs |
+| `tensor_mlp_784-128-10_batch64_step` (relu, cross-entropy) | 2.35 ms |
+
+On the small network the tensor engine is about **5.6× faster** than the
+scalar engine. The comparison is not exact, because the losses differ
+(MSE vs BCE), but the loss is under 1% of the nodes either way. Most of the
+gain comes from collapsing roughly 65 000 scalar nodes into about 15 tensor
+nodes. For this tiny model the remaining time is dominated by small
+allocations: every op allocates a fresh output tensor, and backward allocates
+gradients and transposes.
+
+The MNIST-sized step does about 3 matmuls of 64 × 784 × 128 (forward, and
+both backward products), roughly 38.5 MFLOP, in 2.35 ms. That is about
+16.4 GFLOP/s overall, close to the kernel's throughput, so at this size the
+matmul kernel is the bottleneck, as expected.

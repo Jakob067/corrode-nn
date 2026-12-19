@@ -1,0 +1,374 @@
+use std::cell::RefCell;
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::Tensor;
+use super::ops::{log_softmax_backward, softmax_backward};
+
+static NEXT_TAPE_ID: AtomicU64 = AtomicU64::new(0);
+
+/// The operation that produced a node; parents are tape indices.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Op {
+    /// An input or constant.
+    Leaf,
+    /// Sum of all elements, giving a 0-d tensor.
+    Sum(usize),
+    /// `a + b` with broadcasting.
+    Add(usize, usize),
+    /// `a * b` (elementwise) with broadcasting.
+    Mul(usize, usize),
+    /// `a - b` with broadcasting.
+    Sub(usize, usize),
+    /// `a / b` (elementwise) with broadcasting.
+    Div(usize, usize),
+    /// `-a`
+    Neg(usize),
+    /// `e^a`
+    Exp(usize),
+    /// natural log of `a`
+    Ln(usize),
+    /// `tanh(a)`
+    Tanh(usize),
+    /// `max(a, 0)`
+    Relu(usize),
+    /// logistic sigmoid
+    Sigmoid(usize),
+    /// `a^p` for a constant exponent.
+    Powf(usize, f64),
+    /// Sum along one axis (with or without keeping it).
+    SumAxis(usize, usize),
+    /// Same elements, new shape.
+    Reshape(usize),
+    /// Swap of the last two axes.
+    Transpose(usize),
+    /// 2-D matrix product.
+    MatMul(usize, usize),
+    /// Log-softmax along the last axis.
+    LogSoftmax(usize),
+    /// Softmax along the last axis.
+    Softmax(usize),
+    /// One entry per row of a 2-D tensor, chosen by column index.
+    Pick(usize, Vec<usize>),
+}
+
+/// One recorded operation: its forward value and how it was produced.
+#[derive(Debug, Clone)]
+pub(crate) struct Node {
+    pub(crate) value: Tensor,
+    pub(crate) op: Op,
+}
+
+/// Adds `g` into the gradient slot `idx`, allocating it on first use.
+fn accumulate(grads: &mut [Option<Tensor>], idx: usize, g: Tensor) {
+    match &mut grads[idx] {
+        Some(acc) => acc.accumulate(&g),
+        slot @ None => *slot = Some(g),
+    }
+}
+
+/// A recording of a tensor computation (define-by-run).
+///
+/// Same design as [`crate::scalar::Tape`]: nodes are appended in creation
+/// order, so one reverse sweep visits them in reverse topological order.
+///
+/// ```
+/// use corrode_nn::tensor::{Tape, Tensor};
+///
+/// let tape = Tape::new();
+/// let x = tape.var(Tensor::new(vec![1.0, 2.0], &[2]));
+/// assert_eq!(x.shape(), vec![2]);
+/// ```
+pub struct Tape {
+    id: u64,
+    nodes: RefCell<Vec<Node>>,
+}
+
+impl Tape {
+    /// Creates an empty tape.
+    pub fn new() -> Self {
+        Self { id: NEXT_TAPE_ID.fetch_add(1, Ordering::Relaxed), nodes: RefCell::new(Vec::new()) }
+    }
+
+    /// Records an input (leaf) tensor.
+    pub fn var(&self, value: Tensor) -> Var<'_> {
+        self.push(value, Op::Leaf)
+    }
+
+    /// Records a 0-dimensional constant.
+    pub fn scalar(&self, value: f64) -> Var<'_> {
+        self.var(Tensor::scalar(value))
+    }
+
+    /// Number of recorded nodes.
+    pub fn len(&self) -> usize {
+        self.nodes.borrow().len()
+    }
+
+    /// Returns `true` if nothing has been recorded.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.borrow().is_empty()
+    }
+
+    pub(crate) fn push(&self, value: Tensor, op: Op) -> Var<'_> {
+        let mut nodes = self.nodes.borrow_mut();
+        let idx = nodes.len();
+        nodes.push(Node { value, op });
+        Var { tape: self, idx }
+    }
+
+    /// Runs `f` on the value of node `idx` without cloning it.
+    pub(crate) fn with_value<R>(&self, idx: usize, f: impl FnOnce(&Tensor) -> R) -> R {
+        f(&self.nodes.borrow()[idx].value)
+    }
+
+    fn backward_from(&self, out: usize) -> Grads {
+        let nodes = self.nodes.borrow();
+        let out_value = &nodes[out].value;
+        assert_eq!(
+            out_value.numel(),
+            1,
+            "backward needs a one-element output, got shape {:?}",
+            out_value.shape()
+        );
+        let mut grads: Vec<Option<Tensor>> = vec![None; out + 1];
+        grads[out] = Some(Tensor::full(out_value.shape(), 1.0));
+        for i in (0..=out).rev() {
+            // No gradient reached this node: nothing to propagate.
+            let Some(g) = grads[i].take() else { continue };
+            propagate(&nodes, i, &g, &mut grads);
+            grads[i] = Some(g);
+        }
+        Grads { tape_id: self.id, grads }
+    }
+}
+
+/// Applies node `i`'s backward rule: adds the gradient contributions of its
+/// parents, given the upstream gradient `g`.
+///
+/// One arm per op keeps every derivative visible in one place, which is worth
+/// more here than short functions, hence the lint allowance.
+#[allow(clippy::too_many_lines)]
+fn propagate(nodes: &[Node], i: usize, g: &Tensor, grads: &mut [Option<Tensor>]) {
+    match &nodes[i].op {
+        Op::Leaf => {}
+        Op::Sum(a) => {
+            let shape = nodes[*a].value.shape();
+            accumulate(grads, *a, Tensor::full(shape, g.item()));
+        }
+        Op::Add(a, b) => {
+            accumulate(grads, *a, g.sum_to_shape(nodes[*a].value.shape()));
+            accumulate(grads, *b, g.sum_to_shape(nodes[*b].value.shape()));
+        }
+        Op::Mul(a, b) => {
+            let (va, vb) = (&nodes[*a].value, &nodes[*b].value);
+            accumulate(grads, *a, g.zip_with(vb, |gi, y| gi * y).sum_to_shape(va.shape()));
+            accumulate(grads, *b, g.zip_with(va, |gi, x| gi * x).sum_to_shape(vb.shape()));
+        }
+        Op::Sub(a, b) => {
+            accumulate(grads, *a, g.sum_to_shape(nodes[*a].value.shape()));
+            accumulate(grads, *b, g.map(|gi| -gi).sum_to_shape(nodes[*b].value.shape()));
+        }
+        Op::Div(a, b) => {
+            // d(a/b)/db = -a/b² = -out/b, reusing the forward value.
+            let (va, vb, out) = (&nodes[*a].value, &nodes[*b].value, &nodes[i].value);
+            accumulate(grads, *a, g.zip_with(vb, |gi, y| gi / y).sum_to_shape(va.shape()));
+            let gb = g.zip_with(out, |gi, o| -gi * o).zip_with(vb, |t, y| t / y);
+            accumulate(grads, *b, gb.sum_to_shape(vb.shape()));
+        }
+        Op::Neg(a) => accumulate(grads, *a, g.map(|gi| -gi)),
+        Op::Exp(a) => {
+            accumulate(grads, *a, g.zip_with(&nodes[i].value, |gi, y| gi * y));
+        }
+        Op::Ln(a) => {
+            accumulate(grads, *a, g.zip_with(&nodes[*a].value, |gi, x| gi / x));
+        }
+        Op::Tanh(a) => {
+            accumulate(grads, *a, g.zip_with(&nodes[i].value, |gi, y| gi * (1.0 - y * y)));
+        }
+        Op::Relu(a) => {
+            accumulate(
+                grads,
+                *a,
+                g.zip_with(&nodes[*a].value, |gi, x| if x > 0.0 { gi } else { 0.0 }),
+            );
+        }
+        Op::Sigmoid(a) => {
+            accumulate(grads, *a, g.zip_with(&nodes[i].value, |gi, s| gi * s * (1.0 - s)));
+        }
+        Op::Powf(a, p) => {
+            let p = *p;
+            let ga = g.zip_with(&nodes[*a].value, |gi, x| gi * p * x.powf(p - 1.0));
+            accumulate(grads, *a, ga);
+        }
+        Op::SumAxis(a, axis) => {
+            // Whether or not the axis was kept, `g` has the same
+            // elements as the keepdim shape; reshape, then broadcast
+            // back along the summed axis.
+            let shape = nodes[*a].value.shape();
+            let mut kept = shape.to_vec();
+            kept[*axis] = 1;
+            accumulate(grads, *a, g.clone().reshape(&kept).broadcast_to(shape));
+        }
+        Op::Reshape(a) => {
+            accumulate(grads, *a, g.clone().reshape(nodes[*a].value.shape()));
+        }
+        Op::Transpose(a) => accumulate(grads, *a, g.transpose()),
+        Op::MatMul(a, b) => {
+            // C = A·B  ⇒  dA = G·Bᵀ,  dB = Aᵀ·G  (docs/design.md §4).
+            let (va, vb) = (&nodes[*a].value, &nodes[*b].value);
+            accumulate(grads, *a, g.matmul(&vb.transpose()));
+            accumulate(grads, *b, va.transpose().matmul(g));
+        }
+        Op::LogSoftmax(a) => accumulate(grads, *a, log_softmax_backward(&nodes[i].value, g)),
+        Op::Softmax(a) => accumulate(grads, *a, softmax_backward(&nodes[i].value, g)),
+        Op::Pick(a, cols) => {
+            // Scatter each row's gradient back to the column it came from.
+            let shape = nodes[*a].value.shape();
+            let mut ga = Tensor::zeros(shape);
+            let c = shape[1];
+            for (r, (&col, &gr)) in cols.iter().zip(g.data()).enumerate() {
+                ga.data_mut()[r * c + col] += gr;
+            }
+            accumulate(grads, *a, ga);
+        }
+    }
+}
+
+impl Default for Tape {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for Tape {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Tape")
+            .field("id", &self.id)
+            .field("len", &self.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A handle to a tensor recorded on a [`Tape`]; cheap to copy.
+#[derive(Clone, Copy)]
+#[must_use = "a Var that is never used is a dead node on the tape"]
+pub struct Var<'t> {
+    pub(crate) tape: &'t Tape,
+    pub(crate) idx: usize,
+}
+
+impl<'t> Var<'t> {
+    /// A copy of the forward value.
+    pub fn value(self) -> Tensor {
+        self.tape.with_value(self.idx, Clone::clone)
+    }
+
+    /// The shape of the forward value.
+    pub fn shape(self) -> Vec<usize> {
+        self.tape.with_value(self.idx, |t| t.shape().to_vec())
+    }
+
+    /// The single value of a one-element result, such as a loss.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the value has more than one element.
+    pub fn item(self) -> f64 {
+        self.tape.with_value(self.idx, Tensor::item)
+    }
+
+    /// Position on the tape.
+    pub fn index(self) -> usize {
+        self.idx
+    }
+
+    /// The tape this variable lives on.
+    pub fn tape(self) -> &'t Tape {
+        self.tape
+    }
+
+    /// Panics unless both variables live on the same tape.
+    pub(crate) fn assert_same_tape(self, other: Var<'_>) {
+        assert!(
+            std::ptr::eq(self.tape, other.tape),
+            "cannot combine variables recorded on different tapes"
+        );
+    }
+
+    /// Gradient of this one-element output with respect to every earlier
+    /// node.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the value has more than one element. Reduce it first, for
+    /// example with a sum or a loss.
+    pub fn backward(self) -> Grads {
+        self.tape.backward_from(self.idx)
+    }
+}
+
+impl fmt::Debug for Var<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Var").field("idx", &self.idx).field("shape", &self.shape()).finish()
+    }
+}
+
+/// Gradients produced by [`Var::backward`].
+#[derive(Debug, Clone)]
+pub struct Grads {
+    tape_id: u64,
+    grads: Vec<Option<Tensor>>,
+}
+
+impl Grads {
+    /// The gradient with respect to `v`, shaped like `v`. Nodes the output
+    /// does not depend on get zeros.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `v` belongs to a different tape.
+    pub fn wrt(&self, v: Var<'_>) -> Tensor {
+        assert_eq!(self.tape_id, v.tape.id, "variable belongs to a different tape");
+        match self.grads.get(v.idx) {
+            Some(Some(g)) => g.clone(),
+            _ => Tensor::zeros(&v.shape()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scalar_output_has_unit_gradient() {
+        let tape = Tape::new();
+        let x = tape.scalar(3.0);
+        assert_eq!(x.backward().wrt(x).item(), 1.0);
+    }
+
+    #[test]
+    fn unrelated_nodes_get_zero_tensors_of_their_shape() {
+        let tape = Tape::new();
+        let other = tape.var(Tensor::full(&[2, 3], 1.0));
+        let x = tape.scalar(1.0);
+        assert_eq!(x.backward().wrt(other), Tensor::zeros(&[2, 3]));
+    }
+
+    #[test]
+    #[should_panic(expected = "one-element output")]
+    fn backward_rejects_non_scalar_outputs() {
+        let tape = Tape::new();
+        let _ = tape.var(Tensor::zeros(&[2])).backward();
+    }
+
+    #[test]
+    #[should_panic(expected = "different tape")]
+    fn grads_reject_foreign_variables() {
+        let (t1, t2) = (Tape::new(), Tape::new());
+        let x = t1.scalar(1.0);
+        let y = t2.scalar(1.0);
+        let _ = x.backward().wrt(y);
+    }
+}
