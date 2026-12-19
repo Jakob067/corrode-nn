@@ -14,6 +14,8 @@ static NEXT_TAPE_ID: AtomicU64 = AtomicU64::new(0);
 pub(crate) enum Op {
     /// An input or constant; has no parents.
     Leaf,
+    /// `a + b`
+    Add(usize, usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -91,6 +93,10 @@ impl Tape {
             let node = nodes[i];
             match node.op {
                 Op::Leaf => {}
+                Op::Add(a, b) => {
+                    grads[a] += g;
+                    grads[b] += g;
+                }
             }
         }
         Grads { tape_id: self.id, grads }
@@ -150,6 +156,14 @@ impl<'t> Var<'t> {
     /// ```
     pub fn backward(self) -> Grads {
         self.tape.backward_from(self.idx)
+    }
+
+    /// Panics unless `self` and `other` live on the same tape.
+    pub(crate) fn assert_same_tape(self, other: Var<'_>) {
+        assert!(
+            std::ptr::eq(self.tape, other.tape),
+            "cannot combine variables recorded on different tapes"
+        );
     }
 }
 
