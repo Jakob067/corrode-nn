@@ -166,6 +166,22 @@ impl<'t> Var<'t> {
         let value = self.tape.with_value(self.idx, |a| a.sum_axis(axis, keepdim));
         self.tape.push(value, Op::SumAxis(self.idx, axis))
     }
+
+    /// Mean of all elements: `sum() / n`, built from existing ops.
+    pub fn mean(self) -> Var<'t> {
+        let n = self.tape.with_value(self.idx, Tensor::numel);
+        self.sum() * (1.0 / n as f64)
+    }
+
+    /// Mean along `axis`: `sum_axis / n`, built from existing ops.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `axis` is out of range.
+    pub fn mean_axis(self, axis: usize, keepdim: bool) -> Var<'t> {
+        let n = self.shape()[axis];
+        self.sum_axis(axis, keepdim) * (1.0 / n as f64)
+    }
 }
 
 #[cfg(test)]
@@ -330,5 +346,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mean_values_and_gradcheck() {
+        let t = Tape::new();
+        let x = t.var(Tensor::new(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3]));
+        assert_eq!(x.mean().item(), 3.5);
+        assert_eq!(x.mean_axis(1, false).value().data(), &[2.0, 5.0]);
+        assert_gradients(|_, v| v[0].mean(), &[randn(&[3, 2], 1)]);
+        assert_gradients(|_, v| wsum(v[0].mean_axis(0, true)), &[randn(&[3, 2], 1)]);
     }
 }
