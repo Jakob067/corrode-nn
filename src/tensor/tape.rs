@@ -127,98 +127,84 @@ impl Tape {
         for i in (0..=out).rev() {
             // No gradient reached this node: nothing to propagate.
             let Some(g) = grads[i].take() else { continue };
-            match &nodes[i].op {
-                Op::Leaf => {}
-                Op::Sum(a) => {
-                    let shape = nodes[*a].value.shape();
-                    accumulate(&mut grads, *a, Tensor::full(shape, g.item()));
-                }
-                Op::Add(a, b) => {
-                    accumulate(&mut grads, *a, g.sum_to_shape(nodes[*a].value.shape()));
-                    accumulate(&mut grads, *b, g.sum_to_shape(nodes[*b].value.shape()));
-                }
-                Op::Mul(a, b) => {
-                    let (va, vb) = (&nodes[*a].value, &nodes[*b].value);
-                    accumulate(
-                        &mut grads,
-                        *a,
-                        g.zip_with(vb, |gi, y| gi * y).sum_to_shape(va.shape()),
-                    );
-                    accumulate(
-                        &mut grads,
-                        *b,
-                        g.zip_with(va, |gi, x| gi * x).sum_to_shape(vb.shape()),
-                    );
-                }
-                Op::Sub(a, b) => {
-                    accumulate(&mut grads, *a, g.sum_to_shape(nodes[*a].value.shape()));
-                    accumulate(
-                        &mut grads,
-                        *b,
-                        g.map(|gi| -gi).sum_to_shape(nodes[*b].value.shape()),
-                    );
-                }
-                Op::Div(a, b) => {
-                    // d(a/b)/db = -a/b² = -out/b, reusing the forward value.
-                    let (va, vb, out) = (&nodes[*a].value, &nodes[*b].value, &nodes[i].value);
-                    accumulate(
-                        &mut grads,
-                        *a,
-                        g.zip_with(vb, |gi, y| gi / y).sum_to_shape(va.shape()),
-                    );
-                    let gb = g.zip_with(out, |gi, o| -gi * o).zip_with(vb, |t, y| t / y);
-                    accumulate(&mut grads, *b, gb.sum_to_shape(vb.shape()));
-                }
-                Op::Neg(a) => accumulate(&mut grads, *a, g.map(|gi| -gi)),
-                Op::Exp(a) => {
-                    accumulate(&mut grads, *a, g.zip_with(&nodes[i].value, |gi, y| gi * y));
-                }
-                Op::Ln(a) => {
-                    accumulate(&mut grads, *a, g.zip_with(&nodes[*a].value, |gi, x| gi / x));
-                }
-                Op::Tanh(a) => {
-                    accumulate(
-                        &mut grads,
-                        *a,
-                        g.zip_with(&nodes[i].value, |gi, y| gi * (1.0 - y * y)),
-                    );
-                }
-                Op::Relu(a) => {
-                    accumulate(
-                        &mut grads,
-                        *a,
-                        g.zip_with(&nodes[*a].value, |gi, x| if x > 0.0 { gi } else { 0.0 }),
-                    );
-                }
-                Op::Sigmoid(a) => {
-                    accumulate(
-                        &mut grads,
-                        *a,
-                        g.zip_with(&nodes[i].value, |gi, s| gi * s * (1.0 - s)),
-                    );
-                }
-                Op::Powf(a, p) => {
-                    let p = *p;
-                    let ga = g.zip_with(&nodes[*a].value, |gi, x| gi * p * x.powf(p - 1.0));
-                    accumulate(&mut grads, *a, ga);
-                }
-                Op::SumAxis(a, axis) => {
-                    // Whether or not the axis was kept, `g` has the same
-                    // elements as the keepdim shape; reshape, then broadcast
-                    // back along the summed axis.
-                    let shape = nodes[*a].value.shape();
-                    let mut kept = shape.to_vec();
-                    kept[*axis] = 1;
-                    accumulate(&mut grads, *a, g.clone().reshape(&kept).broadcast_to(shape));
-                }
-                Op::Reshape(a) => {
-                    accumulate(&mut grads, *a, g.clone().reshape(nodes[*a].value.shape()));
-                }
-                Op::Transpose(a) => accumulate(&mut grads, *a, g.transpose()),
-            }
+            propagate(&nodes, i, &g, &mut grads);
             grads[i] = Some(g);
         }
         Grads { tape_id: self.id, grads }
+    }
+}
+
+/// Applies node `i`'s backward rule: adds the gradient contributions of its
+/// parents, given the upstream gradient `g`.
+///
+/// One arm per op keeps every derivative visible in one place, which is worth
+/// more here than short functions, hence the lint allowance.
+#[allow(clippy::too_many_lines)]
+fn propagate(nodes: &[Node], i: usize, g: &Tensor, grads: &mut [Option<Tensor>]) {
+    match &nodes[i].op {
+        Op::Leaf => {}
+        Op::Sum(a) => {
+            let shape = nodes[*a].value.shape();
+            accumulate(grads, *a, Tensor::full(shape, g.item()));
+        }
+        Op::Add(a, b) => {
+            accumulate(grads, *a, g.sum_to_shape(nodes[*a].value.shape()));
+            accumulate(grads, *b, g.sum_to_shape(nodes[*b].value.shape()));
+        }
+        Op::Mul(a, b) => {
+            let (va, vb) = (&nodes[*a].value, &nodes[*b].value);
+            accumulate(grads, *a, g.zip_with(vb, |gi, y| gi * y).sum_to_shape(va.shape()));
+            accumulate(grads, *b, g.zip_with(va, |gi, x| gi * x).sum_to_shape(vb.shape()));
+        }
+        Op::Sub(a, b) => {
+            accumulate(grads, *a, g.sum_to_shape(nodes[*a].value.shape()));
+            accumulate(grads, *b, g.map(|gi| -gi).sum_to_shape(nodes[*b].value.shape()));
+        }
+        Op::Div(a, b) => {
+            // d(a/b)/db = -a/b² = -out/b, reusing the forward value.
+            let (va, vb, out) = (&nodes[*a].value, &nodes[*b].value, &nodes[i].value);
+            accumulate(grads, *a, g.zip_with(vb, |gi, y| gi / y).sum_to_shape(va.shape()));
+            let gb = g.zip_with(out, |gi, o| -gi * o).zip_with(vb, |t, y| t / y);
+            accumulate(grads, *b, gb.sum_to_shape(vb.shape()));
+        }
+        Op::Neg(a) => accumulate(grads, *a, g.map(|gi| -gi)),
+        Op::Exp(a) => {
+            accumulate(grads, *a, g.zip_with(&nodes[i].value, |gi, y| gi * y));
+        }
+        Op::Ln(a) => {
+            accumulate(grads, *a, g.zip_with(&nodes[*a].value, |gi, x| gi / x));
+        }
+        Op::Tanh(a) => {
+            accumulate(grads, *a, g.zip_with(&nodes[i].value, |gi, y| gi * (1.0 - y * y)));
+        }
+        Op::Relu(a) => {
+            accumulate(
+                grads,
+                *a,
+                g.zip_with(&nodes[*a].value, |gi, x| if x > 0.0 { gi } else { 0.0 }),
+            );
+        }
+        Op::Sigmoid(a) => {
+            accumulate(grads, *a, g.zip_with(&nodes[i].value, |gi, s| gi * s * (1.0 - s)));
+        }
+        Op::Powf(a, p) => {
+            let p = *p;
+            let ga = g.zip_with(&nodes[*a].value, |gi, x| gi * p * x.powf(p - 1.0));
+            accumulate(grads, *a, ga);
+        }
+        Op::SumAxis(a, axis) => {
+            // Whether or not the axis was kept, `g` has the same
+            // elements as the keepdim shape; reshape, then broadcast
+            // back along the summed axis.
+            let shape = nodes[*a].value.shape();
+            let mut kept = shape.to_vec();
+            kept[*axis] = 1;
+            accumulate(grads, *a, g.clone().reshape(&kept).broadcast_to(shape));
+        }
+        Op::Reshape(a) => {
+            accumulate(grads, *a, g.clone().reshape(nodes[*a].value.shape()));
+        }
+        Op::Transpose(a) => accumulate(grads, *a, g.transpose()),
     }
 }
 
