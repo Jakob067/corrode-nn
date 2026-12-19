@@ -17,6 +17,7 @@
 //! See `docs/design.md` for why the graph is an index arena rather than a web
 //! of `Rc<RefCell<_>>` nodes.
 
+pub mod gradcheck;
 mod tape;
 
 pub use tape::{Grads, Tape, Var};
