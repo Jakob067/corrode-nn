@@ -77,6 +77,30 @@ impl<'t> Neg for Var<'t> {
     }
 }
 
+/// `Var ∘ f64` and `f64 ∘ Var`: the number becomes a 0-d constant leaf and
+/// broadcasting does the rest.
+macro_rules! impl_scalar_operands {
+    ($($trait:ident :: $method:ident),* $(,)?) => {$(
+        impl<'t> $trait<f64> for Var<'t> {
+            type Output = Var<'t>;
+
+            fn $method(self, rhs: f64) -> Var<'t> {
+                $trait::$method(self, self.tape.scalar(rhs))
+            }
+        }
+
+        impl<'t> $trait<Var<'t>> for f64 {
+            type Output = Var<'t>;
+
+            fn $method(self, rhs: Var<'t>) -> Var<'t> {
+                $trait::$method(rhs.tape.scalar(self), rhs)
+            }
+        }
+    )*};
+}
+
+impl_scalar_operands!(Add::add, Sub::sub, Mul::mul, Div::div);
+
 impl<'t> Var<'t> {
     /// Sum of all elements, as a 0-dimensional tensor.
     ///
@@ -191,5 +215,16 @@ mod tests {
     #[test]
     fn neg_gradcheck() {
         assert_gradients(|_, x| wsum(-x[0]), &[randn(&[3, 2], 1)]);
+    }
+
+    #[test]
+    fn plain_numbers_broadcast_as_constants() {
+        let t = Tape::new();
+        let x = t.var(Tensor::new(vec![1.0, 2.0], &[2]));
+        assert_eq!((x * 2.0 + 1.0).value().data(), &[3.0, 5.0]);
+        assert_eq!((1.0 / x).value().data(), &[1.0, 0.5]);
+        assert_eq!((3.0 - x).value().data(), &[2.0, 1.0]);
+        let pos = Tensor::rand_uniform(&[2, 2], 0.5, 2.0, &mut Rng::new(1));
+        assert_gradients(|_, v| wsum(3.0 * v[0] - 2.0 / v[0] + 1.0), &[pos]);
     }
 }
