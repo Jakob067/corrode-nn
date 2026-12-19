@@ -44,6 +44,23 @@ impl Rng {
     pub fn uniform_range(&mut self, lo: f64, hi: f64) -> f64 {
         lo + (hi - lo) * self.uniform()
     }
+
+    /// Standard normal sample via the Box–Muller transform.
+    ///
+    /// With `u1 ∈ (0, 1]` and `u2 ∈ [0, 1)`,
+    /// `sqrt(−2 ln u1) · cos(2π u2)` is `N(0, 1)`. Using `1 − uniform()` for
+    /// `u1` keeps `ln` away from 0. The paired sine sample is discarded to keep
+    /// the generator state a single `u64`.
+    pub fn normal(&mut self) -> f64 {
+        let u1 = 1.0 - self.uniform();
+        let u2 = self.uniform();
+        (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+    }
+
+    /// Normal sample with the given mean and standard deviation.
+    pub fn normal_with(&mut self, mean: f64, std: f64) -> f64 {
+        mean + std * self.normal()
+    }
 }
 
 #[cfg(test)]
@@ -85,5 +102,17 @@ mod tests {
             let x = r.uniform_range(-2.0, 5.0);
             assert!((-2.0..5.0).contains(&x));
         }
+    }
+
+    #[test]
+    fn normal_has_zero_mean_and_unit_variance() {
+        let mut r = Rng::new(11);
+        let n = 200_000;
+        let xs: Vec<f64> = (0..n).map(|_| r.normal()).collect();
+        let mean = xs.iter().sum::<f64>() / f64::from(n);
+        let var = xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / f64::from(n - 1);
+        assert!(mean.abs() < 0.01, "mean {mean}");
+        assert!((var - 1.0).abs() < 0.02, "var {var}");
+        assert!(xs.iter().all(|x| x.is_finite()));
     }
 }
