@@ -601,4 +601,16 @@ mod tests {
         assert!((loss.item() - 5e3).abs() < 1e-9);
         assert!(loss.backward().wrt(z).data().iter().all(|g| g.is_finite()));
     }
+
+    #[test]
+    fn unused_branch_does_not_poison_gradients() {
+        // ln(0) has an infinite derivative. The branch shares x with the
+        // output but does not feed it, so it must be skipped instead of
+        // contributing 0 * inf = NaN.
+        let t = Tape::new();
+        let x = t.var(Tensor::new(vec![0.0, 1.0], &[2]));
+        let _dead = x.ln();
+        let y = (x * 2.0).sum();
+        assert_eq!(y.backward().wrt(x).data(), &[2.0, 2.0]);
+    }
 }
