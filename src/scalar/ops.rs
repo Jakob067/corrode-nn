@@ -77,6 +77,11 @@ impl<'t> Var<'t> {
     pub fn powf(self, p: f64) -> Var<'t> {
         self.tape.push(self.value().powf(p), Op::Powf(self.idx, p))
     }
+
+    /// `e^a`; local derivative `e^a`, which is the forward value itself.
+    pub fn exp(self) -> Var<'t> {
+        self.tape.push(self.value().exp(), Op::Exp(self.idx))
+    }
 }
 
 #[cfg(test)]
@@ -180,5 +185,12 @@ mod tests {
         }
         // Integer powers are defined for negative bases.
         assert_gradients(|_, x| x[0].powf(3.0), &[-1.2]);
+    }
+
+    #[test]
+    fn exp_gradcheck() {
+        for x in [-3.0, 0.0, 0.5, 4.0] {
+            assert_gradients(|_, v| v[0].exp(), &[x]);
+        }
     }
 }
