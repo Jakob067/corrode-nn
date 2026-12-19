@@ -211,6 +211,49 @@ impl Tensor {
         Tensor { shape: shape.to_vec(), data: out }
     }
 
+    /// Sum of all elements.
+    pub fn sum_all(&self) -> f64 {
+        self.data.iter().sum()
+    }
+
+    /// Sums along one axis. With `keepdim` the axis stays with size 1, which
+    /// keeps the result broadcastable against the input.
+    ///
+    /// ```
+    /// use corrode_nn::tensor::Tensor;
+    ///
+    /// let t = Tensor::new(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3]);
+    /// assert_eq!(t.sum_axis(0, false).data(), &[5.0, 7.0, 9.0]);
+    /// assert_eq!(t.sum_axis(1, true).shape(), &[2, 1]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if `axis` is out of range.
+    pub fn sum_axis(&self, axis: usize, keepdim: bool) -> Tensor {
+        assert!(axis < self.ndim(), "axis {axis} out of range for shape {:?}", self.shape);
+        let outer = numel(&self.shape[..axis]);
+        let n = self.shape[axis];
+        let inner = numel(&self.shape[axis + 1..]);
+        let mut data = vec![0.0; outer * inner];
+        for o in 0..outer {
+            let dst = &mut data[o * inner..(o + 1) * inner];
+            for j in 0..n {
+                let base = (o * n + j) * inner;
+                for (d, s) in dst.iter_mut().zip(&self.data[base..base + inner]) {
+                    *d += s;
+                }
+            }
+        }
+        let mut shape = self.shape.clone();
+        if keepdim {
+            shape[axis] = 1;
+        } else {
+            shape.remove(axis);
+        }
+        Tensor { shape, data }
+    }
+
     /// `true` if shapes match and every pair of elements differs by at most
     /// `tol` (absolutely).
     pub fn approx_eq(&self, other: &Tensor, tol: f64) -> bool {
@@ -295,5 +338,15 @@ mod tests {
         let lhs = dot(&x.broadcast_to(&[2, 3, 4]), &y);
         let rhs = dot(&x, &y.sum_to_shape(&[3, 1]));
         assert!((lhs - rhs).abs() < 1e-12);
+    }
+
+    #[test]
+    fn sum_axis_on_three_dims() {
+        let t = Tensor::new((0..24).map(f64::from).collect(), &[2, 3, 4]);
+        let s = t.sum_axis(1, false);
+        assert_eq!(s.shape(), &[2, 4]);
+        assert_eq!(s.get(&[1, 2]), 14.0 + 18.0 + 22.0);
+        assert_eq!(t.sum_axis(2, true).shape(), &[2, 3, 1]);
+        assert_eq!(t.sum_all(), f64::from((0..24).sum::<i32>()));
     }
 }
