@@ -144,6 +144,7 @@ impl fmt::Debug for Tape {
 /// `Var` is `Copy`: it is just a reference to the tape plus an index, so it
 /// can be used freely in expressions like `x * x + x`.
 #[derive(Clone, Copy)]
+#[must_use = "a Var that is never used is a dead node on the tape"]
 pub struct Var<'t> {
     pub(crate) tape: &'t Tape,
     pub(crate) idx: usize,
