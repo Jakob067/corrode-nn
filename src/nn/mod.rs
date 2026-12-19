@@ -6,4 +6,5 @@
 //! index after [`backward`](crate::scalar::Var::backward).
 
 pub mod init;
+pub mod loss;
 pub mod mlp;
