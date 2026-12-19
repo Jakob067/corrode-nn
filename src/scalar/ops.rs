@@ -8,6 +8,20 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 use super::Var;
 use super::tape::Op;
 
+/// Logistic sigmoid evaluated without overflow.
+///
+/// For `x ≥ 0`, `1 / (1 + e^-x)` only exponentiates non-positive numbers.
+/// For `x < 0` the algebraically equal `e^x / (1 + e^x)` does the same, so
+/// `e^800` is never formed.
+pub(crate) fn stable_sigmoid(x: f64) -> f64 {
+    if x >= 0.0 {
+        1.0 / (1.0 + (-x).exp())
+    } else {
+        let e = x.exp();
+        e / (1.0 + e)
+    }
+}
+
 impl<'t> Add for Var<'t> {
     type Output = Var<'t>;
 
@@ -101,6 +115,13 @@ impl<'t> Var<'t> {
     /// pick the subgradient 0, matching PyTorch.
     pub fn relu(self) -> Var<'t> {
         self.tape.push(self.value().max(0.0), Op::Relu(self.idx))
+    }
+
+    /// Logistic sigmoid `σ(a) = 1 / (1 + e^-a)`; local derivative `σ(1 − σ)`.
+    ///
+    /// Evaluated in a numerically stable form that never overflows.
+    pub fn sigmoid(self) -> Var<'t> {
+        self.tape.push(stable_sigmoid(self.value()), Op::Sigmoid(self.idx))
     }
 }
 
@@ -250,5 +271,22 @@ mod tests {
         let t = Tape::new();
         let x = t.var(0.0);
         assert_eq!(x.relu().backward().wrt(x), 0.0);
+    }
+
+    #[test]
+    fn sigmoid_gradcheck() {
+        for x in [-4.0, -0.5, 0.0, 0.5, 4.0] {
+            assert_gradients(|_, v| v[0].sigmoid(), &[x]);
+        }
+    }
+
+    #[test]
+    fn sigmoid_is_stable_at_extremes() {
+        let t = Tape::new();
+        let lo = t.var(-800.0).sigmoid();
+        let hi = t.var(800.0).sigmoid();
+        assert_eq!(lo.value(), 0.0);
+        assert_eq!(hi.value(), 1.0);
+        assert!(lo.backward().as_slice().iter().all(|g| g.is_finite()));
     }
 }

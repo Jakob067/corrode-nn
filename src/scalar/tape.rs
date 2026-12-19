@@ -34,6 +34,8 @@ pub(crate) enum Op {
     Tanh(usize),
     /// `max(a, 0)`
     Relu(usize),
+    /// logistic sigmoid `1 / (1 + e^-a)`
+    Sigmoid(usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -140,6 +142,7 @@ impl Tape {
                         grads[a] += g;
                     }
                 }
+                Op::Sigmoid(a) => grads[a] += g * node.value * (1.0 - node.value),
             }
         }
         Grads { tape_id: self.id, grads }
