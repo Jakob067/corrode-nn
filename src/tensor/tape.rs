@@ -35,6 +35,8 @@ pub(crate) enum Op {
     Sigmoid(usize),
     /// `a^p` for a constant exponent.
     Powf(usize, f64),
+    /// Sum along one axis (with or without keeping it).
+    SumAxis(usize, usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -195,6 +197,15 @@ impl Tape {
                     let p = *p;
                     let ga = g.zip_with(&nodes[*a].value, |gi, x| gi * p * x.powf(p - 1.0));
                     accumulate(&mut grads, *a, ga);
+                }
+                Op::SumAxis(a, axis) => {
+                    // Whether or not the axis was kept, `g` has the same
+                    // elements as the keepdim shape; reshape, then broadcast
+                    // back along the summed axis.
+                    let shape = nodes[*a].value.shape();
+                    let mut kept = shape.to_vec();
+                    kept[*axis] = 1;
+                    accumulate(&mut grads, *a, g.clone().reshape(&kept).broadcast_to(shape));
                 }
             }
             grads[i] = Some(g);

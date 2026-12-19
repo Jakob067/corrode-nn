@@ -154,6 +154,18 @@ impl<'t> Var<'t> {
     pub fn powf(self, p: f64) -> Var<'t> {
         self.unary(Op::Powf(self.idx, p), |x| x.powf(p))
     }
+
+    /// Sum along `axis`; with `keepdim` the axis stays with size 1.
+    ///
+    /// Backward: the upstream gradient is broadcast back along `axis`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `axis` is out of range.
+    pub fn sum_axis(self, axis: usize, keepdim: bool) -> Var<'t> {
+        let value = self.tape.with_value(self.idx, |a| a.sum_axis(axis, keepdim));
+        self.tape.push(value, Op::SumAxis(self.idx, axis))
+    }
 }
 
 #[cfg(test)]
@@ -305,6 +317,18 @@ mod tests {
         let base = Tensor::rand_uniform(&[2, 3], 0.5, 2.0, &mut Rng::new(1));
         for p in [2.0, 0.5, -1.5] {
             assert_gradients(|_, x| wsum(x[0].powf(p)), std::slice::from_ref(&base));
+        }
+    }
+
+    #[test]
+    fn sum_axis_gradcheck() {
+        for axis in 0..3 {
+            for keepdim in [false, true] {
+                assert_gradients(
+                    |_, x| wsum(x[0].sum_axis(axis, keepdim)),
+                    &[randn(&[2, 3, 4], 1)],
+                );
+            }
         }
     }
 }
