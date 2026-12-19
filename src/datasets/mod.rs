@@ -1,5 +1,7 @@
 //! Small synthetic datasets for experiments and tests.
 
+pub mod idx;
+
 use crate::rng::Rng;
 
 /// Two interleaving half-circles ("two moons"), a classic toy problem that a
