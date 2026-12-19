@@ -157,6 +157,60 @@ impl Tensor {
         Tensor { shape, data }
     }
 
+    /// Copies the tensor out to a larger, broadcast-compatible shape.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self` does not broadcast to `shape`.
+    pub fn broadcast_to(&self, shape: &[usize]) -> Tensor {
+        assert_eq!(
+            broadcast_shapes(&self.shape, shape).as_deref(),
+            Some(shape),
+            "cannot broadcast {:?} to {shape:?}",
+            self.shape
+        );
+        let s = broadcast_strides(&self.shape, shape);
+        let mut data = Vec::with_capacity(numel(shape));
+        odometer(shape, [&s], |[i]| data.push(self.data[i]));
+        Tensor { shape: shape.to_vec(), data }
+    }
+
+    /// Sums the tensor down to a shape it was broadcast from: the adjoint of
+    /// [`Tensor::broadcast_to`], and the "unbroadcast" step of every
+    /// broadcasting backward pass.
+    ///
+    /// Sums over leading axes that `shape` lacks and over axes where `shape`
+    /// has size 1.
+    ///
+    /// ```
+    /// use corrode_nn::tensor::Tensor;
+    ///
+    /// let g = Tensor::new(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3]);
+    /// assert_eq!(g.sum_to_shape(&[3]).data(), &[5.0, 7.0, 9.0]);
+    /// assert_eq!(g.sum_to_shape(&[2, 1]).data(), &[6.0, 15.0]);
+    /// assert_eq!(g.sum_to_shape(&[]).item(), 21.0);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if `shape` does not broadcast to `self`'s shape.
+    pub fn sum_to_shape(&self, shape: &[usize]) -> Tensor {
+        if self.shape == shape {
+            return self.clone();
+        }
+        assert_eq!(
+            broadcast_shapes(shape, &self.shape).as_deref(),
+            Some(&self.shape[..]),
+            "cannot sum {:?} down to {shape:?}",
+            self.shape
+        );
+        let s = broadcast_strides(shape, &self.shape);
+        let mut out = vec![0.0; numel(shape)];
+        let mut src = self.data.iter();
+        odometer(&self.shape, [&s], |[t]| out[t] += src.next().copied().unwrap_or_default());
+        Tensor { shape: shape.to_vec(), data: out }
+    }
+
     /// `true` if shapes match and every pair of elements differs by at most
     /// `tol` (absolutely).
     pub fn approx_eq(&self, other: &Tensor, tol: f64) -> bool {
@@ -228,5 +282,18 @@ mod tests {
     #[should_panic(expected = "cannot broadcast")]
     fn zip_with_rejects_incompatible_shapes() {
         let _ = Tensor::zeros(&[2, 3]).zip_with(&Tensor::zeros(&[2]), |a, _| a);
+    }
+
+    #[test]
+    fn sum_to_shape_is_adjoint_of_broadcast_to() {
+        // <broadcast(x), y> == <x, sum_to(y)> for any x, y.
+        let mut rng = Rng::new(3);
+        let x = Tensor::randn(&[3, 1], &mut rng);
+        let y = Tensor::randn(&[2, 3, 4], &mut rng);
+        let dot =
+            |a: &Tensor, b: &Tensor| a.data().iter().zip(b.data()).map(|(p, q)| p * q).sum::<f64>();
+        let lhs = dot(&x.broadcast_to(&[2, 3, 4]), &y);
+        let rhs = dot(&x, &y.sum_to_shape(&[3, 1]));
+        assert!((lhs - rhs).abs() < 1e-12);
     }
 }
