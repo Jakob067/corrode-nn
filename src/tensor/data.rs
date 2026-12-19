@@ -325,6 +325,66 @@ impl Tensor {
         }
     }
 
+    /// Length of the last axis, checked to be usable for a row-wise op.
+    fn row_len(&self, op: &str) -> usize {
+        let n = self.shape.last().copied().unwrap_or(0);
+        assert!(n > 0, "{op} needs a non-empty last axis, shape is {:?}", self.shape);
+        n
+    }
+
+    /// Log-softmax along the last axis.
+    ///
+    /// Computed as `x − m − ln Σ e^(x − m)` with `m` the row maximum. Every
+    /// exponent is `≤ 0`, so nothing overflows, and the sum is `≥ 1`, so the
+    /// log is safe.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a 0-d tensor or an empty last axis.
+    pub fn log_softmax(&self) -> Tensor {
+        let n = self.row_len("log_softmax");
+        let mut out = self.clone();
+        for row in out.data.chunks_exact_mut(n) {
+            let m = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let lse = m + row.iter().map(|&x| (x - m).exp()).sum::<f64>().ln();
+            for x in row.iter_mut() {
+                *x -= lse;
+            }
+        }
+        out
+    }
+
+    /// Softmax along the last axis, with the same max-subtraction as
+    /// [`Tensor::log_softmax`].
+    ///
+    /// ```
+    /// use corrode_nn::tensor::Tensor;
+    ///
+    /// // A naive exp(1000) would overflow to infinity.
+    /// let s = Tensor::new(vec![1000.0, 1000.0], &[2]).softmax();
+    /// assert_eq!(s.data(), &[0.5, 0.5]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics on a 0-d tensor or an empty last axis.
+    pub fn softmax(&self) -> Tensor {
+        let n = self.row_len("softmax");
+        let mut out = self.clone();
+        for row in out.data.chunks_exact_mut(n) {
+            let m = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let mut total = 0.0;
+            for x in row.iter_mut() {
+                *x = (*x - m).exp();
+                total += *x;
+            }
+            for x in row.iter_mut() {
+                *x /= total;
+            }
+        }
+        out
+    }
+
     /// `true` if shapes match and every pair of elements differs by at most
     /// `tol` (absolutely).
     pub fn approx_eq(&self, other: &Tensor, tol: f64) -> bool {
@@ -459,5 +519,28 @@ mod tests {
     #[should_panic(expected = "matmul shape mismatch")]
     fn matmul_rejects_bad_shapes() {
         let _ = Tensor::zeros(&[2, 3]).matmul(&Tensor::zeros(&[2, 3]));
+    }
+
+    #[test]
+    fn softmax_rows_sum_to_one_and_match_naive() {
+        let x = Tensor::randn(&[3, 5], &mut Rng::new(6));
+        let s = x.softmax();
+        for row in s.data().chunks_exact(5) {
+            assert!((row.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+        }
+        let naive = x.map(f64::exp).zip_with(&x.map(f64::exp).sum_axis(1, true), |e, t| e / t);
+        assert!(s.approx_eq(&naive, 1e-12));
+        assert!(x.log_softmax().map(f64::exp).approx_eq(&s, 1e-12));
+    }
+
+    #[test]
+    fn softmax_family_is_stable_and_shift_invariant() {
+        let big = Tensor::new(vec![1000.0, 1001.0, 1002.0], &[3]);
+        let small = Tensor::new(vec![0.0, 1.0, 2.0], &[3]);
+        assert!(big.softmax().approx_eq(&small.softmax(), 1e-15));
+        assert!(big.log_softmax().approx_eq(&small.log_softmax(), 1e-12));
+        let ls = Tensor::new(vec![-1e4, 0.0], &[2]).log_softmax();
+        assert!(ls.data().iter().all(|v| v.is_finite()));
+        assert_eq!(ls.data()[0], -1e4);
     }
 }
