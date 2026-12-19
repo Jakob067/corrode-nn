@@ -13,7 +13,7 @@ pass is checked against finite differences.
 | # | Milestone | Status |
 |---|-----------|--------|
 | 1 | Scalar autograd (micrograd-style) | done |
-| 2 | Tensor autograd (n-d tensors, broadcasting, matmul) | planned |
+| 2 | Tensor autograd (n-d tensors, broadcasting, matmul) | done |
 | 3 | MLP + MNIST | planned |
 | 4 | Optimizers: SGD (momentum), Adam | planned |
 | 5 | Performance: rayon, blocked matmul, benchmarks | planned |
@@ -51,6 +51,33 @@ cargo run --release --example moons
 * `rng` – SplitMix64 + Box–Muller, so seeded runs are reproducible forever.
 * Property tests (proptest) differentiate random expression trees, and
   criterion benchmarks track performance.
+
+## What's inside (milestone 2)
+
+* `tensor::Tensor` – a dense row-major `f64` array with NumPy broadcasting,
+  per-axis reductions, transpose, matmul, and stable softmax/log-softmax
+  kernels.
+* `tensor::{Tape, Var}` – reverse-mode autograd over tensors: `+ − × ÷`
+  with broadcasting, `exp`, `ln`, `tanh`, `relu`, `sigmoid`, `powf`, `sum`,
+  `sum_axis`, `mean`, `reshape`, `transpose`, `matmul`, `softmax`,
+  `log_softmax`, `pick`, and `cross_entropy` from logits. Each op is
+  gradient-checked.
+* Property tests over random broadcastable shapes, plus a cross-check that
+  the tensor and scalar engines produce identical MLP gradients.
+
+```rust
+use corrode_nn::rng::Rng;
+use corrode_nn::tensor::{Tape, Tensor};
+
+let mut rng = Rng::new(0);
+let tape = Tape::new();
+let x = tape.var(Tensor::randn(&[4, 3], &mut rng));
+let w = tape.var(Tensor::randn(&[3, 5], &mut rng));
+let b = tape.var(Tensor::zeros(&[5]));
+let loss = (x.matmul(w) + b).cross_entropy(&[0, 4, 2, 1]);
+let grads = loss.backward();
+let dw = grads.wrt(w); // shape [3, 5]
+```
 
 ## Design
 
