@@ -82,6 +82,13 @@ impl<'t> Var<'t> {
     pub fn exp(self) -> Var<'t> {
         self.tape.push(self.value().exp(), Op::Exp(self.idx))
     }
+
+    /// Natural logarithm; local derivative `1/a`.
+    ///
+    /// `ln(0) = -inf` and negative inputs give NaN, as for `f64::ln`.
+    pub fn ln(self) -> Var<'t> {
+        self.tape.push(self.value().ln(), Op::Ln(self.idx))
+    }
 }
 
 #[cfg(test)]
@@ -192,5 +199,13 @@ mod tests {
         for x in [-3.0, 0.0, 0.5, 4.0] {
             assert_gradients(|_, v| v[0].exp(), &[x]);
         }
+    }
+
+    #[test]
+    fn ln_gradcheck() {
+        for x in [0.1, 1.0, 2.5, 100.0] {
+            assert_gradients(|_, v| v[0].ln(), &[x]);
+        }
+        assert_gradients(|_, v| v[0].exp().ln(), &[0.3]);
     }
 }
