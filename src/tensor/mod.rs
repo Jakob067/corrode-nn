@@ -6,4 +6,7 @@
 //! See `docs/design.md`, section 4, for the storage decisions and the
 //! derivation of every backward rule.
 
+mod data;
 pub mod shape;
+
+pub use data::Tensor;
