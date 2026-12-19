@@ -123,6 +123,20 @@ impl Sequential {
     }
 }
 
+impl Sequential {
+    /// Inference without keeping gradients: runs the forward pass on a
+    /// throwaway tape and returns the output (logits for a classifier).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x` does not fit the first layer.
+    pub fn predict(&self, x: &Tensor) -> Tensor {
+        let tape = Tape::new();
+        let params = self.bind(&tape);
+        self.forward(&params, tape.var(x.clone())).value()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,5 +185,15 @@ mod tests {
         assert_eq!(kinds, ["linear", "act", "linear", "act", "linear"]);
         let same = Sequential::mlp(&[2, 8, 8, 3], Activation::Relu, &mut Rng::new(3));
         assert_eq!(m, same);
+    }
+
+    #[test]
+    fn predict_matches_forward() {
+        let mut rng = Rng::new(4);
+        let m = small(&mut rng);
+        let x = Tensor::randn(&[2, 3], &mut rng);
+        let tape = Tape::new();
+        let p = m.bind(&tape);
+        assert_eq!(m.forward(&p, tape.var(x.clone())).value(), m.predict(&x));
     }
 }
