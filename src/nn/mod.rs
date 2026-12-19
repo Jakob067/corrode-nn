@@ -8,6 +8,7 @@
 pub mod init;
 pub mod linear;
 pub mod loss;
+pub mod metrics;
 pub mod mlp;
 pub mod optim;
 pub mod sequential;
