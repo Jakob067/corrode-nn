@@ -29,6 +29,8 @@ pub(crate) enum Op {
     Ln(usize),
     /// `tanh(a)`
     Tanh(usize),
+    /// `max(a, 0)`
+    Relu(usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -169,6 +171,13 @@ impl Tape {
                         &mut grads,
                         *a,
                         g.zip_with(&nodes[i].value, |gi, y| gi * (1.0 - y * y)),
+                    );
+                }
+                Op::Relu(a) => {
+                    accumulate(
+                        &mut grads,
+                        *a,
+                        g.zip_with(&nodes[*a].value, |gi, x| if x > 0.0 { gi } else { 0.0 }),
                     );
                 }
             }

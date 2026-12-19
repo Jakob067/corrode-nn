@@ -136,6 +136,12 @@ impl<'t> Var<'t> {
     pub fn tanh(self) -> Var<'t> {
         self.unary(Op::Tanh(self.idx), f64::tanh)
     }
+
+    /// Elementwise `max(a, 0)`; backward passes `g` where `a > 0` (subgradient 0
+    /// at exactly 0, as in PyTorch).
+    pub fn relu(self) -> Var<'t> {
+        self.unary(Op::Relu(self.idx), |x| x.max(0.0))
+    }
 }
 
 #[cfg(test)]
@@ -261,5 +267,10 @@ mod tests {
     #[test]
     fn tanh_gradcheck() {
         assert_gradients(|_, x| wsum(x[0].tanh()), &[randn(&[2, 3], 1)]);
+    }
+
+    #[test]
+    fn relu_gradcheck() {
+        assert_gradients(|_, x| wsum(x[0].relu()), &[randn(&[3, 4], 1)]);
     }
 }
