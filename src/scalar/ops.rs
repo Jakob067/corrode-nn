@@ -3,7 +3,7 @@
 //! Each operation computes its forward value eagerly and records an [`Op`]
 //! on the tape; the matching backward rule lives in `tape.rs`.
 
-use std::ops::{Add, Mul, Sub};
+use std::ops::{Add, Div, Mul, Sub};
 
 use super::Var;
 use super::tape::Op;
@@ -35,6 +35,18 @@ impl<'t> Mul for Var<'t> {
     fn mul(self, rhs: Var<'t>) -> Var<'t> {
         self.assert_same_tape(rhs);
         self.tape.push(self.value() * rhs.value(), Op::Mul(self.idx, rhs.idx))
+    }
+}
+
+impl<'t> Div for Var<'t> {
+    type Output = Var<'t>;
+
+    /// `a / b`; local derivatives `∂/∂a = 1/b`, `∂/∂b = -a/b²`.
+    ///
+    /// Division by zero follows IEEE 754 (±inf or NaN), as for `f64`.
+    fn div(self, rhs: Var<'t>) -> Var<'t> {
+        self.assert_same_tape(rhs);
+        self.tape.push(self.value() / rhs.value(), Op::Div(self.idx, rhs.idx))
     }
 }
 
@@ -110,5 +122,17 @@ mod tests {
     #[test]
     fn product_rule_through_shared_subexpression() {
         assert_gradients(|_, x| (x[0] + x[1]) * (x[0] * x[1]), &[0.4, 2.1]);
+    }
+
+    #[test]
+    fn div_forward() {
+        let t = Tape::new();
+        assert_eq!((t.var(3.0) / t.var(-2.0)).value(), -1.5);
+    }
+
+    #[test]
+    fn div_gradcheck() {
+        assert_gradients(|_, x| x[0] / x[1], &[0.7, -1.3]);
+        assert_gradients(|_, x| x[0] / x[1], &[-4.0, 0.25]);
     }
 }

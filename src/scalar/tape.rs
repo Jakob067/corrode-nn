@@ -20,6 +20,8 @@ pub(crate) enum Op {
     Sub(usize, usize),
     /// `a * b`
     Mul(usize, usize),
+    /// `a / b`
+    Div(usize, usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -109,6 +111,12 @@ impl Tape {
                     let (va, vb) = (nodes[a].value, nodes[b].value);
                     grads[a] += g * vb;
                     grads[b] += g * va;
+                }
+                Op::Div(a, b) => {
+                    // d(a/b)/db = -a/b² = -out/b, reusing the forward value.
+                    let vb = nodes[b].value;
+                    grads[a] += g / vb;
+                    grads[b] -= g * node.value / vb;
                 }
             }
         }
