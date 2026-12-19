@@ -7,6 +7,7 @@
 //! derivation of every backward rule.
 
 mod data;
+pub mod gradcheck;
 pub mod shape;
 mod tape;
 
