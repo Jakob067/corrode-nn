@@ -412,6 +412,28 @@ impl Tensor {
         Tensor { shape, data }
     }
 
+    /// Index of the largest element in each row (last axis); ties go to the
+    /// first. Applied to logits, this is the predicted class.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a 0-d tensor or an empty last axis.
+    pub fn argmax_rows(&self) -> Vec<usize> {
+        let n = self.row_len("argmax_rows");
+        self.data
+            .chunks_exact(n)
+            .map(|row| {
+                let mut best = 0;
+                for (j, &v) in row.iter().enumerate().skip(1) {
+                    if v > row[best] {
+                        best = j;
+                    }
+                }
+                best
+            })
+            .collect()
+    }
+
     /// `true` if shapes match and every pair of elements differs by at most
     /// `tol` (absolutely).
     pub fn approx_eq(&self, other: &Tensor, tol: f64) -> bool {
@@ -578,5 +600,11 @@ mod tests {
         assert_eq!(s.shape(), &[2, 2, 2]);
         assert_eq!(s.data(), &[4.0, 5.0, 6.0, 7.0, 4.0, 5.0, 6.0, 7.0]);
         assert_eq!(t.select_rows(&[]).shape(), &[0, 2, 2]);
+    }
+
+    #[test]
+    fn argmax_rows_prefers_first_on_ties() {
+        let t = Tensor::new(vec![0.1, 0.9, 0.0, 2.0, 2.0, -1.0], &[2, 3]);
+        assert_eq!(t.argmax_rows(), vec![1, 0]);
     }
 }
