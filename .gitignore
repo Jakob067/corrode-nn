@@ -1,0 +1,28 @@
+# Local-only agent notes: never commit.
+CLAUDE.md
+
+# Rust build output
+/target/
+**/*.rs.bk
+*.pdb
+
+# Datasets and model artifacts
+/data/
+*.bin
+*.idx*-ubyte
+*.gz
+*.safetensors
+*.ckpt
+
+# Benchmark output (numbers we keep go in docs/benchmarks.md)
+/criterion/
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Secrets
+.env
+.env.*
