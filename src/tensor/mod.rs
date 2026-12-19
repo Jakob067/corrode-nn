@@ -1,0 +1,9 @@
+//! N-dimensional tensors and reverse-mode autograd over them (milestone 2).
+//!
+//! [`Tensor`] is a plain value type: contiguous, row-major `f64` storage plus
+//! a shape. Shape arithmetic lives in [`shape`].
+//!
+//! See `docs/design.md`, section 4, for the storage decisions and the
+//! derivation of every backward rule.
+
+pub mod shape;

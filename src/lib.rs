@@ -12,3 +12,4 @@ pub mod datasets;
 pub mod nn;
 pub mod rng;
 pub mod scalar;
+pub mod tensor;
