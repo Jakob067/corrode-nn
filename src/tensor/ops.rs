@@ -279,6 +279,42 @@ impl<'t> Var<'t> {
         let value = self.tape.with_value(self.idx, Tensor::softmax);
         self.tape.push(value, Op::Softmax(self.idx))
     }
+
+    /// For a `[N, C]` tensor, picks column `cols[n]` from each row `n`,
+    /// giving shape `[N]`. With log-probabilities this selects the log
+    /// likelihood of each target class.
+    ///
+    /// Backward: each row's gradient goes back to the column it came from.
+    ///
+    /// ```
+    /// use corrode_nn::tensor::{Tape, Tensor};
+    ///
+    /// let t = Tape::new();
+    /// let x = t.var(Tensor::new(vec![1.0, 2.0, 3.0, 4.0], &[2, 2]));
+    /// assert_eq!(x.pick(&[1, 0]).value().data(), &[2.0, 3.0]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics unless the tensor is 2-D, `cols` has one entry per row, and
+    /// every entry is a valid column.
+    pub fn pick(self, cols: &[usize]) -> Var<'t> {
+        let value = self.tape.with_value(self.idx, |a| {
+            assert!(a.ndim() == 2, "pick needs a 2-D tensor, shape is {:?}", a.shape());
+            let (rows, c) = (a.shape()[0], a.shape()[1]);
+            assert_eq!(cols.len(), rows, "pick needs one column index per row");
+            let data = cols
+                .iter()
+                .enumerate()
+                .map(|(r, &col)| {
+                    assert!(col < c, "column {col} out of range for {c} columns");
+                    a.data()[r * c + col]
+                })
+                .collect();
+            Tensor::new(data, &[rows])
+        });
+        self.tape.push(value, Op::Pick(self.idx, cols.to_vec()))
+    }
 }
 
 #[cfg(test)]
@@ -498,5 +534,17 @@ mod tests {
         let a = wsum(x.softmax()).backward().wrt(x);
         let b = wsum(x.log_softmax().exp()).backward().wrt(x);
         assert!(a.approx_eq(&b, 1e-12));
+    }
+
+    #[test]
+    fn pick_gradcheck() {
+        assert_gradients(|_, x| wsum(x[0].pick(&[2, 0, 2])), &[randn(&[3, 4], 1)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    fn pick_rejects_bad_column() {
+        let t = Tape::new();
+        let _ = t.var(Tensor::zeros(&[2, 3])).pick(&[0, 3]);
     }
 }

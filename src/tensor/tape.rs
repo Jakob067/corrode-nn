@@ -48,6 +48,8 @@ pub(crate) enum Op {
     LogSoftmax(usize),
     /// Softmax along the last axis.
     Softmax(usize),
+    /// One entry per row of a 2-D tensor, chosen by column index.
+    Pick(usize, Vec<usize>),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -220,6 +222,16 @@ fn propagate(nodes: &[Node], i: usize, g: &Tensor, grads: &mut [Option<Tensor>])
         }
         Op::LogSoftmax(a) => accumulate(grads, *a, log_softmax_backward(&nodes[i].value, g)),
         Op::Softmax(a) => accumulate(grads, *a, softmax_backward(&nodes[i].value, g)),
+        Op::Pick(a, cols) => {
+            // Scatter each row's gradient back to the column it came from.
+            let shape = nodes[*a].value.shape();
+            let mut ga = Tensor::zeros(shape);
+            let c = shape[1];
+            for (r, (&col, &gr)) in cols.iter().zip(g.data()).enumerate() {
+                ga.data_mut()[r * c + col] += gr;
+            }
+            accumulate(grads, *a, ga);
+        }
     }
 }
 
