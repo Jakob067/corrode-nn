@@ -17,6 +17,8 @@ pub(crate) enum Op {
     Add(usize, usize),
     /// `a * b` (elementwise) with broadcasting.
     Mul(usize, usize),
+    /// `a - b` with broadcasting.
+    Sub(usize, usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -124,6 +126,14 @@ impl Tape {
                         &mut grads,
                         *b,
                         g.zip_with(va, |gi, x| gi * x).sum_to_shape(vb.shape()),
+                    );
+                }
+                Op::Sub(a, b) => {
+                    accumulate(&mut grads, *a, g.sum_to_shape(nodes[*a].value.shape()));
+                    accumulate(
+                        &mut grads,
+                        *b,
+                        g.map(|gi| -gi).sum_to_shape(nodes[*b].value.shape()),
                     );
                 }
             }

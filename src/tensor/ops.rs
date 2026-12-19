@@ -3,7 +3,7 @@
 //! Forward values are computed eagerly with the [`Tensor`] kernels; each
 //! operation records an [`Op`] whose backward rule lives in `tape.rs`.
 
-use std::ops::{Add, Mul};
+use std::ops::{Add, Mul, Sub};
 
 use super::tape::Op;
 use super::{Tensor, Var};
@@ -39,6 +39,15 @@ impl<'t> Mul for Var<'t> {
     /// operand's shape.
     fn mul(self, rhs: Var<'t>) -> Var<'t> {
         self.binary(rhs, Op::Mul(self.idx, rhs.idx), |a, b| a * b)
+    }
+}
+
+impl<'t> Sub for Var<'t> {
+    type Output = Var<'t>;
+
+    /// `a - b` with broadcasting; backward `g` and `-g`, unbroadcast.
+    fn sub(self, rhs: Var<'t>) -> Var<'t> {
+        self.binary(rhs, Op::Sub(self.idx, rhs.idx), |a, b| a - b)
     }
 }
 
@@ -135,5 +144,12 @@ mod tests {
         let t = Tape::new();
         let x = t.var(Tensor::new(vec![1.0, -2.0], &[2]));
         assert_eq!((x * x).sum().backward().wrt(x).data(), &[2.0, -4.0]);
+    }
+
+    #[test]
+    fn sub_gradcheck_with_broadcasting() {
+        for (sa, sb) in BCAST {
+            assert_gradients(|_, x| wsum(x[0] - x[1]), &[randn(sa, 1), randn(sb, 2)]);
+        }
     }
 }
