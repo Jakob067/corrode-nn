@@ -2,6 +2,8 @@ use std::cell::RefCell;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::ops::stable_sigmoid;
+
 /// Source of unique tape ids, used to catch `Grads` being queried with a
 /// `Var` from a different tape.
 static NEXT_TAPE_ID: AtomicU64 = AtomicU64::new(0);
@@ -36,6 +38,8 @@ pub(crate) enum Op {
     Relu(usize),
     /// logistic sigmoid `1 / (1 + e^-a)`
     Sigmoid(usize),
+    /// `ln(1 + e^a)`
+    Softplus(usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -143,6 +147,7 @@ impl Tape {
                     }
                 }
                 Op::Sigmoid(a) => grads[a] += g * node.value * (1.0 - node.value),
+                Op::Softplus(a) => grads[a] += g * stable_sigmoid(nodes[a].value),
             }
         }
         Grads { tape_id: self.id, grads }

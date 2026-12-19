@@ -123,6 +123,17 @@ impl<'t> Var<'t> {
     pub fn sigmoid(self) -> Var<'t> {
         self.tape.push(stable_sigmoid(self.value()), Op::Sigmoid(self.idx))
     }
+
+    /// Softplus `ln(1 + e^a)`, a smooth relu; local derivative `σ(a)`.
+    ///
+    /// Computed as `max(a, 0) + ln(1 + e^-|a|)`, which neither overflows for
+    /// large `a` nor loses all precision for very negative `a`. This is the
+    /// building block for binary cross-entropy computed from logits.
+    pub fn softplus(self) -> Var<'t> {
+        let x = self.value();
+        let y = x.max(0.0) + (-x.abs()).exp().ln_1p();
+        self.tape.push(y, Op::Softplus(self.idx))
+    }
 }
 
 #[cfg(test)]
@@ -288,5 +299,21 @@ mod tests {
         assert_eq!(lo.value(), 0.0);
         assert_eq!(hi.value(), 1.0);
         assert!(lo.backward().as_slice().iter().all(|g| g.is_finite()));
+    }
+
+    #[test]
+    fn softplus_gradcheck() {
+        for x in [-6.0, -1.0, 0.0, 1.0, 6.0] {
+            assert_gradients(|_, v| v[0].softplus(), &[x]);
+        }
+    }
+
+    #[test]
+    fn softplus_is_stable_at_extremes() {
+        let t = Tape::new();
+        assert_eq!(t.var(1000.0).softplus().value(), 1000.0);
+        let tiny = t.var(-50.0).softplus().value();
+        // ln(1 + e^-50) ≈ e^-50, a naive ln(1 + x) would round to 0.
+        assert!((tiny - (-50.0_f64).exp()).abs() < 1e-30, "{tiny}");
     }
 }
