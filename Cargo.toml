@@ -36,3 +36,7 @@ float_cmp = "allow"
 [[bench]]
 name = "scalar"
 harness = false
+
+[[bench]]
+name = "tensor"
+harness = false
