@@ -24,6 +24,8 @@ pub(crate) enum Op {
     Div(usize, usize),
     /// `-a`
     Neg(usize),
+    /// `a^p` for a constant exponent `p`
+    Powf(usize, f64),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -121,6 +123,7 @@ impl Tape {
                     grads[b] -= g * node.value / vb;
                 }
                 Op::Neg(a) => grads[a] -= g,
+                Op::Powf(a, p) => grads[a] += g * p * nodes[a].value.powf(p - 1.0),
             }
         }
         Grads { tape_id: self.id, grads }

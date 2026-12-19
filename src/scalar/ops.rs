@@ -59,6 +59,26 @@ impl<'t> Neg for Var<'t> {
     }
 }
 
+impl<'t> Var<'t> {
+    /// `a^p` for a constant exponent; local derivative `p·a^(p−1)`.
+    ///
+    /// Follows `f64::powf`: a negative base with a non-integer exponent gives
+    /// NaN, and `p < 1` at `a = 0` gives an infinite derivative.
+    ///
+    /// ```
+    /// use corrode_nn::scalar::Tape;
+    ///
+    /// let t = Tape::new();
+    /// let x = t.var(3.0);
+    /// let y = x.powf(2.0);
+    /// assert_eq!(y.value(), 9.0);
+    /// assert_eq!(y.backward().wrt(x), 6.0);
+    /// ```
+    pub fn powf(self, p: f64) -> Var<'t> {
+        self.tape.push(self.value().powf(p), Op::Powf(self.idx, p))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::scalar::Tape;
@@ -151,5 +171,14 @@ mod tests {
         assert_eq!((-t.var(2.5)).value(), -2.5);
         assert_gradients(|_, x| -x[0], &[0.7]);
         assert_gradients(|_, x| -(x[0] * x[1]), &[0.7, 3.0]);
+    }
+
+    #[test]
+    fn powf_gradcheck() {
+        for p in [2.0, 3.0, 0.5, -1.0, -2.5] {
+            assert_gradients(|_, x| x[0].powf(p), &[1.7]);
+        }
+        // Integer powers are defined for negative bases.
+        assert_gradients(|_, x| x[0].powf(3.0), &[-1.2]);
     }
 }
