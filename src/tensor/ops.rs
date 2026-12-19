@@ -124,6 +124,13 @@ impl<'t> Var<'t> {
     pub fn exp(self) -> Var<'t> {
         self.unary(Op::Exp(self.idx), f64::exp)
     }
+
+    /// Elementwise natural log; backward `g / a`.
+    ///
+    /// Non-positive inputs give `-inf` or NaN, as for `f64::ln`.
+    pub fn ln(self) -> Var<'t> {
+        self.unary(Op::Ln(self.idx), f64::ln)
+    }
 }
 
 #[cfg(test)]
@@ -236,5 +243,13 @@ mod tests {
     #[test]
     fn exp_gradcheck() {
         assert_gradients(|_, x| wsum(x[0].exp()), &[randn(&[2, 3], 1)]);
+    }
+
+    #[test]
+    fn ln_gradcheck() {
+        assert_gradients(
+            |_, x| wsum(x[0].ln()),
+            &[Tensor::rand_uniform(&[2, 3], 0.2, 3.0, &mut Rng::new(1))],
+        );
     }
 }

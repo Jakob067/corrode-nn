@@ -25,6 +25,8 @@ pub(crate) enum Op {
     Neg(usize),
     /// `e^a`
     Exp(usize),
+    /// natural log of `a`
+    Ln(usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -156,6 +158,9 @@ impl Tape {
                 Op::Neg(a) => accumulate(&mut grads, *a, g.map(|gi| -gi)),
                 Op::Exp(a) => {
                     accumulate(&mut grads, *a, g.zip_with(&nodes[i].value, |gi, y| gi * y));
+                }
+                Op::Ln(a) => {
+                    accumulate(&mut grads, *a, g.zip_with(&nodes[*a].value, |gi, x| gi / x));
                 }
             }
             grads[i] = Some(g);
