@@ -131,6 +131,11 @@ impl<'t> Var<'t> {
     pub fn ln(self) -> Var<'t> {
         self.unary(Op::Ln(self.idx), f64::ln)
     }
+
+    /// Elementwise `tanh`; backward `g ⊙ (1 − tanh²)`.
+    pub fn tanh(self) -> Var<'t> {
+        self.unary(Op::Tanh(self.idx), f64::tanh)
+    }
 }
 
 #[cfg(test)]
@@ -251,5 +256,10 @@ mod tests {
             |_, x| wsum(x[0].ln()),
             &[Tensor::rand_uniform(&[2, 3], 0.2, 3.0, &mut Rng::new(1))],
         );
+    }
+
+    #[test]
+    fn tanh_gradcheck() {
+        assert_gradients(|_, x| wsum(x[0].tanh()), &[randn(&[2, 3], 1)]);
     }
 }
