@@ -15,6 +15,8 @@ pub(crate) enum Op {
     Sum(usize),
     /// `a + b` with broadcasting.
     Add(usize, usize),
+    /// `a * b` (elementwise) with broadcasting.
+    Mul(usize, usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -110,6 +112,19 @@ impl Tape {
                 Op::Add(a, b) => {
                     accumulate(&mut grads, *a, g.sum_to_shape(nodes[*a].value.shape()));
                     accumulate(&mut grads, *b, g.sum_to_shape(nodes[*b].value.shape()));
+                }
+                Op::Mul(a, b) => {
+                    let (va, vb) = (&nodes[*a].value, &nodes[*b].value);
+                    accumulate(
+                        &mut grads,
+                        *a,
+                        g.zip_with(vb, |gi, y| gi * y).sum_to_shape(va.shape()),
+                    );
+                    accumulate(
+                        &mut grads,
+                        *b,
+                        g.zip_with(va, |gi, x| gi * x).sum_to_shape(vb.shape()),
+                    );
                 }
             }
             grads[i] = Some(g);

@@ -3,7 +3,7 @@
 //! Forward values are computed eagerly with the [`Tensor`] kernels; each
 //! operation records an [`Op`] whose backward rule lives in `tape.rs`.
 
-use std::ops::Add;
+use std::ops::{Add, Mul};
 
 use super::tape::Op;
 use super::{Tensor, Var};
@@ -27,6 +27,18 @@ impl<'t> Add for Var<'t> {
     /// its own shape (see `Tensor::sum_to_shape`).
     fn add(self, rhs: Var<'t>) -> Var<'t> {
         self.binary(rhs, Op::Add(self.idx, rhs.idx), |a, b| a + b)
+    }
+}
+
+impl<'t> Mul for Var<'t> {
+    type Output = Var<'t>;
+
+    /// Elementwise `a ⊙ b` with broadcasting.
+    ///
+    /// Backward: `∂/∂a = g ⊙ b` and `∂/∂b = g ⊙ a`, each summed down to the
+    /// operand's shape.
+    fn mul(self, rhs: Var<'t>) -> Var<'t> {
+        self.binary(rhs, Op::Mul(self.idx, rhs.idx), |a, b| a * b)
     }
 }
 
@@ -59,6 +71,19 @@ mod tests {
     fn randn(shape: &[usize], seed: u64) -> Tensor {
         Tensor::randn(shape, &mut Rng::new(seed))
     }
+
+    /// `Σ (v ⊙ W)` for a fixed random `W`. Plain `sum()` gives every output
+    /// element the same upstream gradient, which can hide index mix-ups; a
+    /// random weighting cannot.
+    fn wsum(v: Var<'_>) -> Var<'_> {
+        let w = v.tape().var(randn(&v.shape(), 99));
+        (v * w).sum()
+    }
+
+    /// Operand shape pairs covering no broadcast, trailing-axis broadcast,
+    /// broadcast on both sides, and a 0-d scalar.
+    const BCAST: [(&[usize], &[usize]); 4] =
+        [(&[2, 3], &[2, 3]), (&[2, 3], &[3]), (&[2, 1], &[1, 3]), (&[], &[4, 2])];
 
     #[test]
     fn sum_gradcheck() {
@@ -96,5 +121,19 @@ mod tests {
     fn mixing_tapes_panics() {
         let (t1, t2) = (Tape::new(), Tape::new());
         let _ = t1.scalar(1.0) + t2.scalar(1.0);
+    }
+
+    #[test]
+    fn mul_gradcheck_with_broadcasting() {
+        for (sa, sb) in BCAST {
+            assert_gradients(|_, x| wsum(x[0] * x[1]), &[randn(sa, 1), randn(sb, 2)]);
+        }
+    }
+
+    #[test]
+    fn square_via_mul_accumulates_both_paths() {
+        let t = Tape::new();
+        let x = t.var(Tensor::new(vec![1.0, -2.0], &[2]));
+        assert_eq!((x * x).sum().backward().wrt(x).data(), &[2.0, -4.0]);
     }
 }
