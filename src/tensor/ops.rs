@@ -315,6 +315,30 @@ impl<'t> Var<'t> {
         });
         self.tape.push(value, Op::Pick(self.idx, cols.to_vec()))
     }
+
+    /// Mean cross-entropy between `[N, C]` logits and integer class targets:
+    /// `−mean_n log_softmax(z_n)[t_n]`.
+    ///
+    /// Composed from [`Var::log_softmax`], [`Var::pick`] and [`Var::mean`],
+    /// with no fused kernel: the autograd engine derives the gradient
+    /// `(softmax(z) − onehot(t)) / N` by itself, and the tests check that.
+    /// Working from logits means huge logits never produce `ln(0)`.
+    ///
+    /// ```
+    /// use corrode_nn::tensor::{Tape, Tensor};
+    ///
+    /// let t = Tape::new();
+    /// let logits = t.var(Tensor::zeros(&[2, 4]));
+    /// // Uniform predictions over 4 classes cost ln 4.
+    /// assert!((logits.cross_entropy(&[0, 3]).item() - 4f64.ln()).abs() < 1e-12);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as [`Var::pick`].
+    pub fn cross_entropy(self, targets: &[usize]) -> Var<'t> {
+        -self.log_softmax().pick(targets).mean()
+    }
 }
 
 #[cfg(test)]
@@ -546,5 +570,35 @@ mod tests {
     fn pick_rejects_bad_column() {
         let t = Tape::new();
         let _ = t.var(Tensor::zeros(&[2, 3])).pick(&[0, 3]);
+    }
+
+    #[test]
+    fn cross_entropy_gradient_is_softmax_minus_onehot() {
+        let t = Tape::new();
+        let z = randn(&[4, 3], 7);
+        let targets = [0, 2, 1, 2];
+        let zv = t.var(z.clone());
+        let g = zv.cross_entropy(&targets).backward().wrt(zv);
+        let mut expected = z.softmax();
+        for (r, &c) in targets.iter().enumerate() {
+            expected.data_mut()[r * 3 + c] -= 1.0;
+        }
+        let expected = expected.map(|v| v / 4.0);
+        assert!(g.approx_eq(&expected, 1e-12), "{g:?} vs {expected:?}");
+    }
+
+    #[test]
+    fn cross_entropy_gradcheck() {
+        assert_gradients(|_, x| x[0].cross_entropy(&[1, 0, 3]), &[randn(&[3, 4], 2)]);
+    }
+
+    #[test]
+    fn cross_entropy_is_finite_for_huge_logits() {
+        let t = Tape::new();
+        let z = t.var(Tensor::new(vec![1e4, 0.0, 0.0, 1e4], &[2, 2]));
+        let loss = z.cross_entropy(&[1, 1]);
+        // Row 0 is confidently wrong (loss 1e4), row 1 confidently right (0).
+        assert!((loss.item() - 5e3).abs() < 1e-9);
+        assert!(loss.backward().wrt(z).data().iter().all(|g| g.is_finite()));
     }
 }
