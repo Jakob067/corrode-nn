@@ -23,6 +23,19 @@ pub(crate) fn log_softmax_backward(y: &Tensor, g: &Tensor) -> Tensor {
     dx
 }
 
+/// Backward of softmax along the last axis: `dx = s ⊙ (g − Σ_row g ⊙ s)`.
+pub(crate) fn softmax_backward(s: &Tensor, g: &Tensor) -> Tensor {
+    let n = s.shape().last().copied().unwrap_or(1);
+    let mut dx = g.clone();
+    for (d, sr) in dx.data_mut().chunks_exact_mut(n).zip(s.data().chunks_exact(n)) {
+        let dot: f64 = d.iter().zip(sr).map(|(gi, si)| gi * si).sum();
+        for (di, &si) in d.iter_mut().zip(sr) {
+            *di = si * (*di - dot);
+        }
+    }
+    dx
+}
+
 impl<'t> Var<'t> {
     /// Applies a broadcasting elementwise kernel and records `op`.
     fn binary(self, rhs: Var<'t>, op: Op, f: impl Fn(f64, f64) -> f64) -> Var<'t> {
@@ -254,6 +267,18 @@ impl<'t> Var<'t> {
         let value = self.tape.with_value(self.idx, Tensor::log_softmax);
         self.tape.push(value, Op::LogSoftmax(self.idx))
     }
+
+    /// Softmax along the last axis, computed stably.
+    ///
+    /// Backward: `dx = s ⊙ (g − Σ_row g ⊙ s)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a 0-d tensor or an empty last axis.
+    pub fn softmax(self) -> Var<'t> {
+        let value = self.tape.with_value(self.idx, Tensor::softmax);
+        self.tape.push(value, Op::Softmax(self.idx))
+    }
 }
 
 #[cfg(test)]
@@ -459,5 +484,19 @@ mod tests {
     fn log_softmax_gradcheck() {
         assert_gradients(|_, x| wsum(x[0].log_softmax()), &[randn(&[3, 4], 1)]);
         assert_gradients(|_, x| wsum(x[0].log_softmax()), &[randn(&[5], 2)]);
+    }
+
+    #[test]
+    fn softmax_gradcheck() {
+        assert_gradients(|_, x| wsum(x[0].softmax()), &[randn(&[3, 4], 1)]);
+    }
+
+    #[test]
+    fn softmax_gradient_matches_exp_of_log_softmax() {
+        let t = Tape::new();
+        let x = t.var(randn(&[2, 5], 3));
+        let a = wsum(x.softmax()).backward().wrt(x);
+        let b = wsum(x.log_softmax().exp()).backward().wrt(x);
+        assert!(a.approx_eq(&b, 1e-12));
     }
 }
