@@ -1,6 +1,7 @@
 //! The dense [`Tensor`] value type and its (non-differentiable) kernels.
 
 use super::shape::numel;
+use crate::rng::Rng;
 
 /// A dense n-dimensional array of `f64` in contiguous row-major order.
 ///
@@ -45,6 +46,17 @@ impl Tensor {
     /// A 0-dimensional tensor (shape `[]`) holding one value.
     pub fn scalar(value: f64) -> Self {
         Self { shape: Vec::new(), data: vec![value] }
+    }
+
+    /// Standard-normal samples.
+    pub fn randn(shape: &[usize], rng: &mut Rng) -> Self {
+        Self { shape: shape.to_vec(), data: (0..numel(shape)).map(|_| rng.normal()).collect() }
+    }
+
+    /// Uniform samples in `[lo, hi)`.
+    pub fn rand_uniform(shape: &[usize], lo: f64, hi: f64, rng: &mut Rng) -> Self {
+        let data = (0..numel(shape)).map(|_| rng.uniform_range(lo, hi)).collect();
+        Self { shape: shape.to_vec(), data }
     }
 
     /// The shape.
@@ -155,5 +167,13 @@ mod tests {
     #[should_panic(expected = "out of bounds")]
     fn get_rejects_out_of_bounds() {
         let _ = Tensor::zeros(&[2, 2]).get(&[0, 2]);
+    }
+
+    #[test]
+    fn random_constructors_are_seeded() {
+        let a = Tensor::randn(&[3, 4], &mut Rng::new(1));
+        assert_eq!(a, Tensor::randn(&[3, 4], &mut Rng::new(1)));
+        let u = Tensor::rand_uniform(&[100], -1.0, 1.0, &mut Rng::new(2));
+        assert!(u.data().iter().all(|v| (-1.0..1.0).contains(v)));
     }
 }
