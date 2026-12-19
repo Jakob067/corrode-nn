@@ -1,7 +1,8 @@
 //! A stack of layers applied one after another (tensor engine).
 
-use crate::nn::linear::Linear;
+use crate::nn::linear::{Init, Linear};
 use crate::nn::mlp::Activation;
+use crate::rng::Rng;
 use crate::tensor::{Tape, Tensor, Var};
 
 /// One stage of a [`Sequential`] model.
@@ -26,6 +27,39 @@ pub struct Sequential {
 impl Sequential {
     /// A model from explicit layers.
     pub fn new(layers: Vec<Layer>) -> Self {
+        Self { layers }
+    }
+
+    /// A multi-layer perceptron with widths `sizes` (input first, logits
+    /// last) and `activation` between dense layers.
+    ///
+    /// Hidden layers feeding `relu` use He init; those feeding `tanh`, and
+    /// the output layer, use Xavier.
+    ///
+    /// ```
+    /// use corrode_nn::nn::mlp::Activation;
+    /// use corrode_nn::nn::sequential::Sequential;
+    /// use corrode_nn::rng::Rng;
+    ///
+    /// let m = Sequential::mlp(&[784, 128, 10], Activation::Relu, &mut Rng::new(0));
+    /// assert_eq!(m.num_params(), 784 * 128 + 128 + 128 * 10 + 10);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if fewer than two sizes are given.
+    pub fn mlp(sizes: &[usize], activation: Activation, rng: &mut Rng) -> Self {
+        assert!(sizes.len() >= 2, "an MLP needs at least an input and an output size");
+        let last = sizes.len() - 2;
+        let mut layers = Vec::new();
+        for (l, w) in sizes.windows(2).enumerate() {
+            let init =
+                if l < last && activation == Activation::Relu { Init::He } else { Init::Xavier };
+            layers.push(Layer::Linear(Linear::new(w[0], w[1], init, rng)));
+            if l < last {
+                layers.push(Layer::Activation(activation));
+            }
+        }
         Self { layers }
     }
 
@@ -121,5 +155,21 @@ mod tests {
         inputs[1] = Tensor::randn(&[4], &mut rng);
         inputs.push(Tensor::randn(&[5, 3], &mut rng));
         assert_gradients(|_, v| m.forward(&v[..4], v[4]).cross_entropy(&[0, 1, 1, 0, 1]), &inputs);
+    }
+
+    #[test]
+    fn mlp_builder_layout_and_init_choice() {
+        let m = Sequential::mlp(&[2, 8, 8, 3], Activation::Relu, &mut Rng::new(3));
+        let kinds: Vec<&str> = m
+            .layers()
+            .iter()
+            .map(|l| match l {
+                Layer::Linear(_) => "linear",
+                Layer::Activation(_) => "act",
+            })
+            .collect();
+        assert_eq!(kinds, ["linear", "act", "linear", "act", "linear"]);
+        let same = Sequential::mlp(&[2, 8, 8, 3], Activation::Relu, &mut Rng::new(3));
+        assert_eq!(m, same);
     }
 }
