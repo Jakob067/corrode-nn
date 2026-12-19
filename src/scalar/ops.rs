@@ -94,6 +94,14 @@ impl<'t> Var<'t> {
     pub fn tanh(self) -> Var<'t> {
         self.tape.push(self.value().tanh(), Op::Tanh(self.idx))
     }
+
+    /// Rectified linear unit `max(a, 0)`.
+    ///
+    /// The local derivative is 1 for `a > 0` and 0 otherwise; at exactly 0 we
+    /// pick the subgradient 0, matching PyTorch.
+    pub fn relu(self) -> Var<'t> {
+        self.tape.push(self.value().max(0.0), Op::Relu(self.idx))
+    }
 }
 
 #[cfg(test)]
@@ -228,5 +236,19 @@ mod tests {
         let y = x.tanh();
         assert_eq!(y.value(), 1.0);
         assert_eq!(y.backward().wrt(x), 0.0);
+    }
+
+    #[test]
+    fn relu_gradcheck_away_from_zero() {
+        for x in [-2.0, -0.1, 0.1, 3.0] {
+            assert_gradients(|_, v| v[0].relu(), &[x]);
+        }
+    }
+
+    #[test]
+    fn relu_subgradient_at_zero_is_zero() {
+        let t = Tape::new();
+        let x = t.var(0.0);
+        assert_eq!(x.relu().backward().wrt(x), 0.0);
     }
 }

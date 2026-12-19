@@ -32,6 +32,8 @@ pub(crate) enum Op {
     Ln(usize),
     /// `tanh(a)`
     Tanh(usize),
+    /// `max(a, 0)`
+    Relu(usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -133,6 +135,11 @@ impl Tape {
                 Op::Exp(a) => grads[a] += g * node.value,
                 Op::Ln(a) => grads[a] += g / nodes[a].value,
                 Op::Tanh(a) => grads[a] += g * (1.0 - node.value * node.value),
+                Op::Relu(a) => {
+                    if nodes[a].value > 0.0 {
+                        grads[a] += g;
+                    }
+                }
             }
         }
         Grads { tape_id: self.id, grads }
