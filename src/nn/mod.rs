@@ -10,3 +10,4 @@ pub mod linear;
 pub mod loss;
 pub mod mlp;
 pub mod optim;
+pub mod sequential;
