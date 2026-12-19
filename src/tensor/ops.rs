@@ -149,6 +149,11 @@ impl<'t> Var<'t> {
     pub fn sigmoid(self) -> Var<'t> {
         self.unary(Op::Sigmoid(self.idx), stable_sigmoid)
     }
+
+    /// Elementwise `a^p` for a constant `p`; backward `g ⊙ p·a^(p−1)`.
+    pub fn powf(self, p: f64) -> Var<'t> {
+        self.unary(Op::Powf(self.idx, p), |x| x.powf(p))
+    }
 }
 
 #[cfg(test)]
@@ -293,5 +298,13 @@ mod tests {
         let s = x.sigmoid();
         assert_eq!(s.value().data(), &[0.0, 1.0]);
         assert!(s.sum().backward().wrt(x).data().iter().all(|g| g.is_finite()));
+    }
+
+    #[test]
+    fn powf_gradcheck() {
+        let base = Tensor::rand_uniform(&[2, 3], 0.5, 2.0, &mut Rng::new(1));
+        for p in [2.0, 0.5, -1.5] {
+            assert_gradients(|_, x| wsum(x[0].powf(p)), std::slice::from_ref(&base));
+        }
     }
 }

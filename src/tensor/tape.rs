@@ -33,6 +33,8 @@ pub(crate) enum Op {
     Relu(usize),
     /// logistic sigmoid
     Sigmoid(usize),
+    /// `a^p` for a constant exponent.
+    Powf(usize, f64),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -188,6 +190,11 @@ impl Tape {
                         *a,
                         g.zip_with(&nodes[i].value, |gi, s| gi * s * (1.0 - s)),
                     );
+                }
+                Op::Powf(a, p) => {
+                    let p = *p;
+                    let ga = g.zip_with(&nodes[*a].value, |gi, x| gi * p * x.powf(p - 1.0));
+                    accumulate(&mut grads, *a, ga);
                 }
             }
             grads[i] = Some(g);
