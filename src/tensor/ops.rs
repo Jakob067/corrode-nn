@@ -119,6 +119,11 @@ impl<'t> Var<'t> {
         let total = self.tape.with_value(self.idx, Tensor::sum_all);
         self.tape.push(Tensor::scalar(total), Op::Sum(self.idx))
     }
+
+    /// Elementwise `e^a`; backward `g ⊙ e^a`, reusing the forward value.
+    pub fn exp(self) -> Var<'t> {
+        self.unary(Op::Exp(self.idx), f64::exp)
+    }
 }
 
 #[cfg(test)]
@@ -226,5 +231,10 @@ mod tests {
         assert_eq!((3.0 - x).value().data(), &[2.0, 1.0]);
         let pos = Tensor::rand_uniform(&[2, 2], 0.5, 2.0, &mut Rng::new(1));
         assert_gradients(|_, v| wsum(3.0 * v[0] - 2.0 / v[0] + 1.0), &[pos]);
+    }
+
+    #[test]
+    fn exp_gradcheck() {
+        assert_gradients(|_, x| wsum(x[0].exp()), &[randn(&[2, 3], 1)]);
     }
 }

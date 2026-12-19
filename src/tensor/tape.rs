@@ -23,6 +23,8 @@ pub(crate) enum Op {
     Div(usize, usize),
     /// `-a`
     Neg(usize),
+    /// `e^a`
+    Exp(usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -152,6 +154,9 @@ impl Tape {
                     accumulate(&mut grads, *b, gb.sum_to_shape(vb.shape()));
                 }
                 Op::Neg(a) => accumulate(&mut grads, *a, g.map(|gi| -gi)),
+                Op::Exp(a) => {
+                    accumulate(&mut grads, *a, g.zip_with(&nodes[i].value, |gi, y| gi * y));
+                }
             }
             grads[i] = Some(g);
         }
