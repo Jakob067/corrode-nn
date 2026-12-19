@@ -277,6 +277,42 @@ impl Tensor {
         Tensor { shape, data }
     }
 
+    /// Matrix product of two 2-D tensors: `[M, K] · [K, N] → [M, N]`.
+    ///
+    /// Uses i-k-j loop order: for each row of `A` and each `k`, add
+    /// `A[i, k] · B[k, :]` into `C[i, :]`. Both inner accesses are contiguous,
+    /// which is much friendlier to the cache than the textbook i-j-k order.
+    ///
+    /// ```
+    /// use corrode_nn::tensor::Tensor;
+    ///
+    /// let a = Tensor::new(vec![1.0, 2.0, 3.0, 4.0], &[2, 2]);
+    /// let b = Tensor::new(vec![5.0, 6.0, 7.0, 8.0], &[2, 2]);
+    /// assert_eq!(a.matmul(&b).data(), &[19.0, 22.0, 43.0, 50.0]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics unless both are 2-D with matching inner dimensions.
+    pub fn matmul(&self, other: &Tensor) -> Tensor {
+        assert!(
+            self.ndim() == 2 && other.ndim() == 2 && self.shape[1] == other.shape[0],
+            "matmul shape mismatch: {:?} · {:?}",
+            self.shape,
+            other.shape
+        );
+        let (m, k, n) = (self.shape[0], self.shape[1], other.shape[1]);
+        let mut out = vec![0.0; m * n];
+        for (c_row, a_row) in out.chunks_exact_mut(n.max(1)).zip(self.data.chunks_exact(k.max(1))) {
+            for (&a, b_row) in a_row.iter().zip(other.data.chunks_exact(n.max(1))) {
+                for (c, &b) in c_row.iter_mut().zip(b_row) {
+                    *c += a * b;
+                }
+            }
+        }
+        Tensor { shape: vec![m, n], data: out }
+    }
+
     /// `true` if shapes match and every pair of elements differs by at most
     /// `tol` (absolutely).
     pub fn approx_eq(&self, other: &Tensor, tol: f64) -> bool {
@@ -381,5 +417,35 @@ mod tests {
         let b = Tensor::randn(&[4, 2, 3], &mut Rng::new(0));
         assert_eq!(b.transpose().transpose(), b);
         assert_eq!(b.transpose().get(&[3, 2, 1]), b.get(&[3, 1, 2]));
+    }
+
+    #[test]
+    fn matmul_matches_naive_triple_loop() {
+        let mut rng = Rng::new(4);
+        let a = Tensor::randn(&[3, 5], &mut rng);
+        let b = Tensor::randn(&[5, 4], &mut rng);
+        let c = a.matmul(&b);
+        assert_eq!(c.shape(), &[3, 4]);
+        for i in 0..3 {
+            for j in 0..4 {
+                let want: f64 = (0..5).map(|k| a.get(&[i, k]) * b.get(&[k, j])).sum();
+                assert!((c.get(&[i, j]) - want).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn matmul_transpose_identity() {
+        // (A·B)ᵀ = Bᵀ·Aᵀ
+        let mut rng = Rng::new(5);
+        let a = Tensor::randn(&[2, 3], &mut rng);
+        let b = Tensor::randn(&[3, 4], &mut rng);
+        assert!(a.matmul(&b).transpose().approx_eq(&b.transpose().matmul(&a.transpose()), 1e-12));
+    }
+
+    #[test]
+    #[should_panic(expected = "matmul shape mismatch")]
+    fn matmul_rejects_bad_shapes() {
+        let _ = Tensor::zeros(&[2, 3]).matmul(&Tensor::zeros(&[2, 3]));
     }
 }
