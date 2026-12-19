@@ -1,9 +1,12 @@
 //! Datasets: small synthetic problems and MNIST.
 
+mod batches;
 pub mod idx;
 pub mod mnist;
 
 use crate::rng::Rng;
+
+pub use batches::Batches;
 
 /// Two interleaving half-circles ("two moons"), a classic toy problem that a
 /// linear classifier cannot solve.
