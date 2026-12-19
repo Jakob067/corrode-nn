@@ -1,0 +1,3 @@
+# The API is pre-1.0 and changes freely: let clippy suggest signature
+# changes to public items too (e.g. needless pass-by-value).
+avoid-breaking-exported-api = false
