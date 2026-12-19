@@ -66,6 +66,6 @@ allocations: every op allocates a fresh output tensor, and backward allocates
 gradients and transposes.
 
 The MNIST-sized step does about 3 matmuls of 64 × 784 × 128 (forward, and
-both backward products), roughly 39 MFLOP, in 2.35 ms. That is about
-17 GFLOP/s overall, close to the kernel's throughput, so at this size the
+both backward products), roughly 38.5 MFLOP, in 2.35 ms. That is about
+16.4 GFLOP/s overall, close to the kernel's throughput, so at this size the
 matmul kernel is the bottleneck, as expected.
