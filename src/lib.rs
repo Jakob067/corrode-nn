@@ -8,5 +8,6 @@
 //! operation has a hand-written forward and backward pass, and every backward
 //! pass is verified against central finite differences.
 
+pub mod nn;
 pub mod rng;
 pub mod scalar;
