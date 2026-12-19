@@ -22,6 +22,8 @@ pub(crate) enum Op {
     Mul(usize, usize),
     /// `a / b`
     Div(usize, usize),
+    /// `-a`
+    Neg(usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -118,6 +120,7 @@ impl Tape {
                     grads[a] += g / vb;
                     grads[b] -= g * node.value / vb;
                 }
+                Op::Neg(a) => grads[a] -= g,
             }
         }
         Grads { tape_id: self.id, grads }

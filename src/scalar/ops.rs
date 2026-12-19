@@ -3,7 +3,7 @@
 //! Each operation computes its forward value eagerly and records an [`Op`]
 //! on the tape; the matching backward rule lives in `tape.rs`.
 
-use std::ops::{Add, Div, Mul, Sub};
+use std::ops::{Add, Div, Mul, Neg, Sub};
 
 use super::Var;
 use super::tape::Op;
@@ -47,6 +47,15 @@ impl<'t> Div for Var<'t> {
     fn div(self, rhs: Var<'t>) -> Var<'t> {
         self.assert_same_tape(rhs);
         self.tape.push(self.value() / rhs.value(), Op::Div(self.idx, rhs.idx))
+    }
+}
+
+impl<'t> Neg for Var<'t> {
+    type Output = Var<'t>;
+
+    /// `-a`; local derivative `-1`.
+    fn neg(self) -> Var<'t> {
+        self.tape.push(-self.value(), Op::Neg(self.idx))
     }
 }
 
@@ -134,5 +143,13 @@ mod tests {
     fn div_gradcheck() {
         assert_gradients(|_, x| x[0] / x[1], &[0.7, -1.3]);
         assert_gradients(|_, x| x[0] / x[1], &[-4.0, 0.25]);
+    }
+
+    #[test]
+    fn neg_forward_and_gradcheck() {
+        let t = Tape::new();
+        assert_eq!((-t.var(2.5)).value(), -2.5);
+        assert_gradients(|_, x| -x[0], &[0.7]);
+        assert_gradients(|_, x| -(x[0] * x[1]), &[0.7, 3.0]);
     }
 }
