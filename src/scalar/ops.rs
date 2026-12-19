@@ -353,4 +353,16 @@ mod tests {
         assert_gradients(|_, v| 3.0 * v[0] * v[0] - 2.0 / v[0] + 1.0, &[1.3]);
         assert_gradients(|_, v| (v[0] - 0.5) / 4.0, &[-0.7]);
     }
+
+    #[test]
+    fn unrelated_infinite_derivative_does_not_poison_gradients() {
+        // ln(0) has derivative +inf. It shares input x with the output but
+        // does not feed it, so its upstream gradient is 0 and must be skipped
+        // rather than producing 0 * inf = NaN.
+        let t = Tape::new();
+        let x = t.var(0.0);
+        let _dead = x.ln();
+        let y = x * 2.0;
+        assert_eq!(y.backward().wrt(x), 2.0);
+    }
 }
