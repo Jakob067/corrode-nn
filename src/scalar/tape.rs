@@ -78,6 +78,28 @@ impl Tape {
         self.push(value, Op::Leaf)
     }
 
+    /// Sums any number of variables; an empty input gives a constant 0.
+    ///
+    /// ```
+    /// use corrode_nn::scalar::Tape;
+    ///
+    /// let t = Tape::new();
+    /// let xs = [t.var(1.0), t.var(2.0), t.var(3.0)];
+    /// let s = t.sum(xs);
+    /// assert_eq!(s.value(), 6.0);
+    /// assert_eq!(s.backward().wrt(xs[1]), 1.0);
+    /// ```
+    pub fn sum<'t, I>(&'t self, vars: I) -> Var<'t>
+    where
+        I: IntoIterator<Item = Var<'t>>,
+    {
+        let mut it = vars.into_iter();
+        match it.next() {
+            Some(first) => it.fold(first, |acc, v| acc + v),
+            None => self.var(0.0),
+        }
+    }
+
     /// Number of nodes recorded so far.
     pub fn len(&self) -> usize {
         self.nodes.borrow().len()
@@ -289,5 +311,11 @@ mod tests {
         let x = t1.var(1.0);
         let y = t2.var(1.0);
         let _ = x.backward().wrt(y);
+    }
+
+    #[test]
+    fn sum_of_nothing_is_zero() {
+        let tape = Tape::new();
+        assert_eq!(tape.sum(std::iter::empty()).value(), 0.0);
     }
 }
