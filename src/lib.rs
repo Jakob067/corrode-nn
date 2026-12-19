@@ -1,0 +1,9 @@
+//! # corrode-nn
+//!
+//! A neural network library built from scratch: tensors, reverse-mode
+//! automatic differentiation and training, without any ML framework
+//! underneath.
+//!
+//! The crate is built up in milestones (see the README). Every differentiable
+//! operation has a hand-written forward and backward pass, and every backward
+//! pass is verified against central finite differences.
