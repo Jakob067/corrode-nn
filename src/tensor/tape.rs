@@ -37,6 +37,8 @@ pub(crate) enum Op {
     Powf(usize, f64),
     /// Sum along one axis (with or without keeping it).
     SumAxis(usize, usize),
+    /// Same elements, new shape.
+    Reshape(usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -206,6 +208,9 @@ impl Tape {
                     let mut kept = shape.to_vec();
                     kept[*axis] = 1;
                     accumulate(&mut grads, *a, g.clone().reshape(&kept).broadcast_to(shape));
+                }
+                Op::Reshape(a) => {
+                    accumulate(&mut grads, *a, g.clone().reshape(nodes[*a].value.shape()));
                 }
             }
             grads[i] = Some(g);
