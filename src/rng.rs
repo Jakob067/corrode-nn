@@ -61,6 +61,26 @@ impl Rng {
     pub fn normal_with(&mut self, mean: f64, std: f64) -> f64 {
         mean + std * self.normal()
     }
+
+    /// Uniform integer in `0..n` using Lemire's multiply-shift.
+    ///
+    /// The bias is at most `n / 2^64`, which is irrelevant for shuffling data.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n == 0`.
+    pub fn below(&mut self, n: usize) -> usize {
+        assert!(n > 0, "below(0) has no valid output");
+        ((u128::from(self.next_u64()) * n as u128) >> 64) as usize
+    }
+
+    /// Shuffles a slice in place (Fisher–Yates).
+    pub fn shuffle<T>(&mut self, xs: &mut [T]) {
+        for i in (1..xs.len()).rev() {
+            let j = self.below(i + 1);
+            xs.swap(i, j);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -114,5 +134,28 @@ mod tests {
         assert!(mean.abs() < 0.01, "mean {mean}");
         assert!((var - 1.0).abs() < 0.02, "var {var}");
         assert!(xs.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn shuffle_is_a_seeded_permutation() {
+        let mut xs: Vec<u32> = (0..50).collect();
+        let mut ys = xs.clone();
+        Rng::new(5).shuffle(&mut xs);
+        Rng::new(5).shuffle(&mut ys);
+        assert_eq!(xs, ys);
+        assert_ne!(xs, (0..50).collect::<Vec<_>>());
+        let mut sorted = xs.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..50).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn below_covers_every_value() {
+        let mut r = Rng::new(9);
+        let mut seen = [false; 7];
+        for _ in 0..1000 {
+            seen[r.below(7)] = true;
+        }
+        assert!(seen.iter().all(|&s| s));
     }
 }
