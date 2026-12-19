@@ -34,6 +34,16 @@ impl Rng {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
+
+    /// Uniform `f64` in `[0, 1)` with 53 random mantissa bits.
+    pub fn uniform(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
+    }
+
+    /// Uniform `f64` in `[lo, hi)`.
+    pub fn uniform_range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.uniform()
+    }
 }
 
 #[cfg(test)]
@@ -52,5 +62,28 @@ mod tests {
     #[test]
     fn different_seeds_diverge() {
         assert_ne!(Rng::new(1).next_u64(), Rng::new(2).next_u64());
+    }
+
+    #[test]
+    fn uniform_stays_in_range_and_has_mean_one_half() {
+        let mut r = Rng::new(7);
+        let n = 100_000;
+        let mut sum = 0.0;
+        for _ in 0..n {
+            let u = r.uniform();
+            assert!((0.0..1.0).contains(&u));
+            sum += u;
+        }
+        // Standard error of the mean is sqrt(1/12 / n) ≈ 0.0009.
+        assert!((sum / f64::from(n) - 0.5).abs() < 0.005);
+    }
+
+    #[test]
+    fn uniform_range_respects_bounds() {
+        let mut r = Rng::new(3);
+        for _ in 0..1000 {
+            let x = r.uniform_range(-2.0, 5.0);
+            assert!((-2.0..5.0).contains(&x));
+        }
     }
 }
