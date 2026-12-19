@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::Tensor;
+use super::ops::log_softmax_backward;
 
 static NEXT_TAPE_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -43,6 +44,8 @@ pub(crate) enum Op {
     Transpose(usize),
     /// 2-D matrix product.
     MatMul(usize, usize),
+    /// Log-softmax along the last axis.
+    LogSoftmax(usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -213,6 +216,7 @@ fn propagate(nodes: &[Node], i: usize, g: &Tensor, grads: &mut [Option<Tensor>])
             accumulate(grads, *a, g.matmul(&vb.transpose()));
             accumulate(grads, *b, va.transpose().matmul(g));
         }
+        Op::LogSoftmax(a) => accumulate(grads, *a, log_softmax_backward(&nodes[i].value, g)),
     }
 }
 

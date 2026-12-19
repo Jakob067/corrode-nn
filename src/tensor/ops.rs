@@ -9,6 +9,20 @@ use super::tape::Op;
 use super::{Tensor, Var};
 use crate::scalar::ops::stable_sigmoid;
 
+/// Backward of log-softmax along the last axis: `dx = g − s · Σ_row g` with
+/// `s = exp(y)` recovered from the forward output `y`.
+pub(crate) fn log_softmax_backward(y: &Tensor, g: &Tensor) -> Tensor {
+    let n = y.shape().last().copied().unwrap_or(1);
+    let mut dx = g.clone();
+    for (d, yr) in dx.data_mut().chunks_exact_mut(n).zip(y.data().chunks_exact(n)) {
+        let gsum: f64 = d.iter().sum();
+        for (di, &yi) in d.iter_mut().zip(yr) {
+            *di -= yi.exp() * gsum;
+        }
+    }
+    dx
+}
+
 impl<'t> Var<'t> {
     /// Applies a broadcasting elementwise kernel and records `op`.
     fn binary(self, rhs: Var<'t>, op: Op, f: impl Fn(f64, f64) -> f64) -> Var<'t> {
@@ -228,6 +242,18 @@ impl<'t> Var<'t> {
             self.tape.with_value(self.idx, |a| self.tape.with_value(rhs.idx, |b| a.matmul(b)));
         self.tape.push(value, Op::MatMul(self.idx, rhs.idx))
     }
+
+    /// Log-softmax along the last axis, computed stably.
+    ///
+    /// Backward: `dx = g − softmax(x) · Σ_row g` (docs/design.md §4).
+    ///
+    /// # Panics
+    ///
+    /// Panics on a 0-d tensor or an empty last axis.
+    pub fn log_softmax(self) -> Var<'t> {
+        let value = self.tape.with_value(self.idx, Tensor::log_softmax);
+        self.tape.push(value, Op::LogSoftmax(self.idx))
+    }
 }
 
 #[cfg(test)]
@@ -427,5 +453,11 @@ mod tests {
         // y = x·Wᵀ + b, the building block of an MLP.
         let inputs = [randn(&[4, 3], 1), randn(&[2, 3], 2), randn(&[2], 3)];
         assert_gradients(|_, v| wsum(v[0].matmul(v[1].transpose()) + v[2]), &inputs);
+    }
+
+    #[test]
+    fn log_softmax_gradcheck() {
+        assert_gradients(|_, x| wsum(x[0].log_softmax()), &[randn(&[3, 4], 1)]);
+        assert_gradients(|_, x| wsum(x[0].log_softmax()), &[randn(&[5], 2)]);
     }
 }
