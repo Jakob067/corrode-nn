@@ -16,6 +16,8 @@ pub(crate) enum Op {
     Leaf,
     /// `a + b`
     Add(usize, usize),
+    /// `a - b`
+    Sub(usize, usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -96,6 +98,10 @@ impl Tape {
                 Op::Add(a, b) => {
                     grads[a] += g;
                     grads[b] += g;
+                }
+                Op::Sub(a, b) => {
+                    grads[a] += g;
+                    grads[b] -= g;
                 }
             }
         }
