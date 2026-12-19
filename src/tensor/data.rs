@@ -254,6 +254,29 @@ impl Tensor {
         Tensor { shape, data }
     }
 
+    /// Swaps the last two axes (a matrix transpose, batched over any leading
+    /// axes). Copies, since tensors are always contiguous.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the tensor has fewer than two axes.
+    pub fn transpose(&self) -> Tensor {
+        let nd = self.ndim();
+        assert!(nd >= 2, "transpose needs at least 2 axes, shape is {:?}", self.shape);
+        let (r, c) = (self.shape[nd - 2], self.shape[nd - 1]);
+        let mut data = vec![0.0; self.numel()];
+        for (dst, src) in data.chunks_exact_mut(r * c).zip(self.data.chunks_exact(r * c)) {
+            for i in 0..r {
+                for j in 0..c {
+                    dst[j * r + i] = src[i * c + j];
+                }
+            }
+        }
+        let mut shape = self.shape.clone();
+        shape.swap(nd - 2, nd - 1);
+        Tensor { shape, data }
+    }
+
     /// `true` if shapes match and every pair of elements differs by at most
     /// `tol` (absolutely).
     pub fn approx_eq(&self, other: &Tensor, tol: f64) -> bool {
@@ -348,5 +371,15 @@ mod tests {
         assert_eq!(s.get(&[1, 2]), 14.0 + 18.0 + 22.0);
         assert_eq!(t.sum_axis(2, true).shape(), &[2, 3, 1]);
         assert_eq!(t.sum_all(), f64::from((0..24).sum::<i32>()));
+    }
+
+    #[test]
+    fn transpose_matrix_and_batch() {
+        let m = Tensor::new(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3]).transpose();
+        assert_eq!(m.shape(), &[3, 2]);
+        assert_eq!(m.data(), &[1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
+        let b = Tensor::randn(&[4, 2, 3], &mut Rng::new(0));
+        assert_eq!(b.transpose().transpose(), b);
+        assert_eq!(b.transpose().get(&[3, 2, 1]), b.get(&[3, 1, 2]));
     }
 }
