@@ -8,5 +8,7 @@
 
 mod data;
 pub mod shape;
+mod tape;
 
 pub use data::Tensor;
+pub use tape::{Grads, Tape, Var};
