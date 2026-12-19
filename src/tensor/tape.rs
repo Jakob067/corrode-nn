@@ -11,6 +11,8 @@ static NEXT_TAPE_ID: AtomicU64 = AtomicU64::new(0);
 pub(crate) enum Op {
     /// An input or constant.
     Leaf,
+    /// Sum of all elements, giving a 0-d tensor.
+    Sum(usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -18,6 +20,14 @@ pub(crate) enum Op {
 pub(crate) struct Node {
     pub(crate) value: Tensor,
     pub(crate) op: Op,
+}
+
+/// Adds `g` into the gradient slot `idx`, allocating it on first use.
+fn accumulate(grads: &mut [Option<Tensor>], idx: usize, g: Tensor) {
+    match &mut grads[idx] {
+        Some(acc) => acc.accumulate(&g),
+        slot @ None => *slot = Some(g),
+    }
 }
 
 /// A recording of a tensor computation (define-by-run).
@@ -91,6 +101,10 @@ impl Tape {
             let Some(g) = grads[i].take() else { continue };
             match &nodes[i].op {
                 Op::Leaf => {}
+                Op::Sum(a) => {
+                    let shape = nodes[*a].value.shape();
+                    accumulate(&mut grads, *a, Tensor::full(shape, g.item()));
+                }
             }
             grads[i] = Some(g);
         }

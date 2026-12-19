@@ -8,6 +8,7 @@
 
 mod data;
 pub mod gradcheck;
+mod ops;
 pub mod shape;
 mod tape;
 
