@@ -18,7 +18,7 @@
 //! of `Rc<RefCell<_>>` nodes.
 
 pub mod gradcheck;
-mod ops;
+pub(crate) mod ops;
 mod tape;
 
 pub use tape::{Grads, Tape, Var};

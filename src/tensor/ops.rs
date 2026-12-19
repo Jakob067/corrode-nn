@@ -7,6 +7,7 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 
 use super::tape::Op;
 use super::{Tensor, Var};
+use crate::scalar::ops::stable_sigmoid;
 
 impl<'t> Var<'t> {
     /// Applies a broadcasting elementwise kernel and records `op`.
@@ -142,6 +143,12 @@ impl<'t> Var<'t> {
     pub fn relu(self) -> Var<'t> {
         self.unary(Op::Relu(self.idx), |x| x.max(0.0))
     }
+
+    /// Elementwise logistic sigmoid in overflow-free form; backward
+    /// `g ⊙ σ(1 − σ)`.
+    pub fn sigmoid(self) -> Var<'t> {
+        self.unary(Op::Sigmoid(self.idx), stable_sigmoid)
+    }
 }
 
 #[cfg(test)]
@@ -272,5 +279,19 @@ mod tests {
     #[test]
     fn relu_gradcheck() {
         assert_gradients(|_, x| wsum(x[0].relu()), &[randn(&[3, 4], 1)]);
+    }
+
+    #[test]
+    fn sigmoid_gradcheck() {
+        assert_gradients(|_, x| wsum(x[0].sigmoid()), &[randn(&[2, 3], 1).map(|x| 4.0 * x)]);
+    }
+
+    #[test]
+    fn sigmoid_is_stable_at_extremes() {
+        let t = Tape::new();
+        let x = t.var(Tensor::new(vec![-800.0, 800.0], &[2]));
+        let s = x.sigmoid();
+        assert_eq!(s.value().data(), &[0.0, 1.0]);
+        assert!(s.sum().backward().wrt(x).data().iter().all(|g| g.is_finite()));
     }
 }
