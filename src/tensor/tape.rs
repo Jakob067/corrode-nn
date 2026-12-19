@@ -13,6 +13,8 @@ pub(crate) enum Op {
     Leaf,
     /// Sum of all elements, giving a 0-d tensor.
     Sum(usize),
+    /// `a + b` with broadcasting.
+    Add(usize, usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -105,6 +107,10 @@ impl Tape {
                     let shape = nodes[*a].value.shape();
                     accumulate(&mut grads, *a, Tensor::full(shape, g.item()));
                 }
+                Op::Add(a, b) => {
+                    accumulate(&mut grads, *a, g.sum_to_shape(nodes[*a].value.shape()));
+                    accumulate(&mut grads, *b, g.sum_to_shape(nodes[*b].value.shape()));
+                }
             }
             grads[i] = Some(g);
         }
@@ -163,6 +169,14 @@ impl<'t> Var<'t> {
     /// The tape this variable lives on.
     pub fn tape(self) -> &'t Tape {
         self.tape
+    }
+
+    /// Panics unless both variables live on the same tape.
+    pub(crate) fn assert_same_tape(self, other: Var<'_>) {
+        assert!(
+            std::ptr::eq(self.tape, other.tape),
+            "cannot combine variables recorded on different tapes"
+        );
     }
 
     /// Gradient of this one-element output with respect to every earlier
