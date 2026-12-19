@@ -12,13 +12,45 @@ pass is checked against finite differences.
 
 | # | Milestone | Status |
 |---|-----------|--------|
-| 1 | Scalar autograd (micrograd-style) | in progress |
+| 1 | Scalar autograd (micrograd-style) | done |
 | 2 | Tensor autograd (n-d tensors, broadcasting, matmul) | planned |
 | 3 | MLP + MNIST | planned |
 | 4 | Optimizers: SGD (momentum), Adam | planned |
 | 5 | Performance: rayon, blocked matmul, benchmarks | planned |
 | 6 | Tiny char-level Transformer | planned |
 | 7 | Optional wgpu backend | maybe |
+
+## Quick look
+
+```rust
+use corrode_nn::scalar::Tape;
+
+let tape = Tape::new();
+let x = tape.var(2.0);
+let y = tape.var(-3.0);
+let z = (x * y + x.tanh()).sigmoid();
+let grads = z.backward();
+println!("dz/dx = {}, dz/dy = {}", grads.wrt(x), grads.wrt(y));
+```
+
+Train a small MLP on the two-moons toy problem (about 0.2 s, 99% test
+accuracy):
+
+```bash
+cargo run --release --example moons
+```
+
+## What's inside (milestone 1)
+
+* `scalar` – tape-based reverse-mode autograd over `f64`: `+ − × ÷`, negation,
+  `powf`, `exp`, `ln`, `tanh`, `relu`, and numerically stable `sigmoid` and
+  `softplus`. Each one has a finite-difference gradient check.
+* `scalar::gradcheck` – central-difference gradient checker.
+* `nn` – Xavier/He initialisation, an MLP with a flat parameter buffer,
+  BCE-from-logits and MSE losses, and a gradient-descent step.
+* `rng` – SplitMix64 + Box–Muller, so seeded runs are reproducible forever.
+* Property tests (proptest) differentiate random expression trees, and
+  criterion benchmarks track performance.
 
 ## Design
 
