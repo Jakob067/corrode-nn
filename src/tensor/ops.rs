@@ -3,7 +3,7 @@
 //! Forward values are computed eagerly with the [`Tensor`] kernels; each
 //! operation records an [`Op`] whose backward rule lives in `tape.rs`.
 
-use std::ops::{Add, Div, Mul, Sub};
+use std::ops::{Add, Div, Mul, Neg, Sub};
 
 use super::tape::Op;
 use super::{Tensor, Var};
@@ -14,6 +14,12 @@ impl<'t> Var<'t> {
         self.assert_same_tape(rhs);
         let value =
             self.tape.with_value(self.idx, |a| self.tape.with_value(rhs.idx, |b| a.zip_with(b, f)));
+        self.tape.push(value, op)
+    }
+
+    /// Applies an elementwise kernel and records `op`.
+    fn unary(self, op: Op, f: impl Fn(f64) -> f64) -> Var<'t> {
+        let value = self.tape.with_value(self.idx, |a| a.map(f));
         self.tape.push(value, op)
     }
 }
@@ -59,6 +65,15 @@ impl<'t> Div for Var<'t> {
     /// Backward: `∂/∂a = g / b`, `∂/∂b = −g · a / b² = −g · out / b`.
     fn div(self, rhs: Var<'t>) -> Var<'t> {
         self.binary(rhs, Op::Div(self.idx, rhs.idx), |a, b| a / b)
+    }
+}
+
+impl<'t> Neg for Var<'t> {
+    type Output = Var<'t>;
+
+    /// Elementwise `-a`; backward `-g`.
+    fn neg(self) -> Var<'t> {
+        self.unary(Op::Neg(self.idx), |a| -a)
     }
 }
 
@@ -171,5 +186,10 @@ mod tests {
             let den = Tensor::rand_uniform(sb, 0.5, 2.0, &mut Rng::new(2));
             assert_gradients(|_, x| wsum(x[0] / x[1]), &[randn(sa, 1), den]);
         }
+    }
+
+    #[test]
+    fn neg_gradcheck() {
+        assert_gradients(|_, x| wsum(-x[0]), &[randn(&[3, 2], 1)]);
     }
 }

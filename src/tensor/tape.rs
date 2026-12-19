@@ -21,6 +21,8 @@ pub(crate) enum Op {
     Sub(usize, usize),
     /// `a / b` (elementwise) with broadcasting.
     Div(usize, usize),
+    /// `-a`
+    Neg(usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -149,6 +151,7 @@ impl Tape {
                     let gb = g.zip_with(out, |gi, o| -gi * o).zip_with(vb, |t, y| t / y);
                     accumulate(&mut grads, *b, gb.sum_to_shape(vb.shape()));
                 }
+                Op::Neg(a) => accumulate(&mut grads, *a, g.map(|gi| -gi)),
             }
             grads[i] = Some(g);
         }
