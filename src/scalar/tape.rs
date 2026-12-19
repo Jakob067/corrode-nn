@@ -18,6 +18,8 @@ pub(crate) enum Op {
     Add(usize, usize),
     /// `a - b`
     Sub(usize, usize),
+    /// `a * b`
+    Mul(usize, usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -102,6 +104,11 @@ impl Tape {
                 Op::Sub(a, b) => {
                     grads[a] += g;
                     grads[b] -= g;
+                }
+                Op::Mul(a, b) => {
+                    let (va, vb) = (nodes[a].value, nodes[b].value);
+                    grads[a] += g * vb;
+                    grads[b] += g * va;
                 }
             }
         }

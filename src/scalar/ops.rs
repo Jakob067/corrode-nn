@@ -3,7 +3,7 @@
 //! Each operation computes its forward value eagerly and records an [`Op`]
 //! on the tape; the matching backward rule lives in `tape.rs`.
 
-use std::ops::{Add, Sub};
+use std::ops::{Add, Mul, Sub};
 
 use super::Var;
 use super::tape::Op;
@@ -25,6 +25,16 @@ impl<'t> Sub for Var<'t> {
     fn sub(self, rhs: Var<'t>) -> Var<'t> {
         self.assert_same_tape(rhs);
         self.tape.push(self.value() - rhs.value(), Op::Sub(self.idx, rhs.idx))
+    }
+}
+
+impl<'t> Mul for Var<'t> {
+    type Output = Var<'t>;
+
+    /// `a * b`; local derivatives `∂/∂a = b`, `∂/∂b = a`.
+    fn mul(self, rhs: Var<'t>) -> Var<'t> {
+        self.assert_same_tape(rhs);
+        self.tape.push(self.value() * rhs.value(), Op::Mul(self.idx, rhs.idx))
     }
 }
 
@@ -76,5 +86,29 @@ mod tests {
         let t = Tape::new();
         let x = t.var(3.0);
         assert_eq!((x - x).backward().wrt(x), 0.0);
+    }
+
+    #[test]
+    fn mul_forward() {
+        let t = Tape::new();
+        assert_eq!((t.var(1.5) * t.var(-2.0)).value(), -3.0);
+    }
+
+    #[test]
+    fn mul_gradcheck() {
+        assert_gradients(|_, x| x[0] * x[1], &[0.7, -1.3]);
+    }
+
+    #[test]
+    fn square_via_mul_has_gradient_two_x() {
+        // Both parents are the same node, so both contributions must land.
+        let t = Tape::new();
+        let x = t.var(3.0);
+        assert_eq!((x * x).backward().wrt(x), 6.0);
+    }
+
+    #[test]
+    fn product_rule_through_shared_subexpression() {
+        assert_gradients(|_, x| (x[0] + x[1]) * (x[0] * x[1]), &[0.4, 2.1]);
     }
 }
