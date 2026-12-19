@@ -41,6 +41,8 @@ pub(crate) enum Op {
     Reshape(usize),
     /// Swap of the last two axes.
     Transpose(usize),
+    /// 2-D matrix product.
+    MatMul(usize, usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -205,6 +207,12 @@ fn propagate(nodes: &[Node], i: usize, g: &Tensor, grads: &mut [Option<Tensor>])
             accumulate(grads, *a, g.clone().reshape(nodes[*a].value.shape()));
         }
         Op::Transpose(a) => accumulate(grads, *a, g.transpose()),
+        Op::MatMul(a, b) => {
+            // C = A·B  ⇒  dA = G·Bᵀ,  dB = Aᵀ·G  (docs/design.md §4).
+            let (va, vb) = (&nodes[*a].value, &nodes[*b].value);
+            accumulate(grads, *a, g.matmul(&vb.transpose()));
+            accumulate(grads, *b, va.transpose().matmul(g));
+        }
     }
 }
 

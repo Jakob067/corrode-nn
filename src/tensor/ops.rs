@@ -203,6 +203,31 @@ impl<'t> Var<'t> {
         let value = self.tape.with_value(self.idx, Tensor::transpose);
         self.tape.push(value, Op::Transpose(self.idx))
     }
+
+    /// Matrix product `[M, K] · [K, N] → [M, N]`.
+    ///
+    /// Backward: `∂L/∂A = G·Bᵀ` and `∂L/∂B = Aᵀ·G`.
+    ///
+    /// ```
+    /// use corrode_nn::tensor::{Tape, Tensor};
+    ///
+    /// let t = Tape::new();
+    /// let a = t.var(Tensor::new(vec![1.0, 2.0], &[1, 2]));
+    /// let b = t.var(Tensor::new(vec![3.0, 4.0], &[2, 1]));
+    /// let c = a.matmul(b);
+    /// assert_eq!(c.item(), 11.0);
+    /// assert_eq!(c.backward().wrt(a).data(), &[3.0, 4.0]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics unless both are 2-D with matching inner dimensions.
+    pub fn matmul(self, rhs: Var<'t>) -> Var<'t> {
+        self.assert_same_tape(rhs);
+        let value =
+            self.tape.with_value(self.idx, |a| self.tape.with_value(rhs.idx, |b| a.matmul(b)));
+        self.tape.push(value, Op::MatMul(self.idx, rhs.idx))
+    }
 }
 
 #[cfg(test)]
@@ -389,5 +414,18 @@ mod tests {
     fn transpose_gradcheck() {
         assert_gradients(|_, x| wsum(x[0].transpose()), &[randn(&[2, 3], 1)]);
         assert_gradients(|_, x| wsum(x[0].transpose()), &[randn(&[2, 3, 4], 1)]);
+    }
+
+    #[test]
+    fn matmul_gradcheck() {
+        assert_gradients(|_, x| wsum(x[0].matmul(x[1])), &[randn(&[3, 4], 1), randn(&[4, 2], 2)]);
+        assert_gradients(|_, x| wsum(x[0].matmul(x[1])), &[randn(&[1, 5], 1), randn(&[5, 1], 2)]);
+    }
+
+    #[test]
+    fn dense_layer_gradcheck() {
+        // y = x·Wᵀ + b, the building block of an MLP.
+        let inputs = [randn(&[4, 3], 1), randn(&[2, 3], 2), randn(&[2], 3)];
+        assert_gradients(|_, v| wsum(v[0].matmul(v[1].transpose()) + v[2]), &inputs);
     }
 }
