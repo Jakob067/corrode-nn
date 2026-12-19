@@ -1,6 +1,7 @@
-//! Small synthetic datasets for experiments and tests.
+//! Datasets: small synthetic problems and MNIST.
 
 pub mod idx;
+pub mod mnist;
 
 use crate::rng::Rng;
 
