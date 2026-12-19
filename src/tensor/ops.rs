@@ -3,7 +3,7 @@
 //! Forward values are computed eagerly with the [`Tensor`] kernels; each
 //! operation records an [`Op`] whose backward rule lives in `tape.rs`.
 
-use std::ops::{Add, Mul, Sub};
+use std::ops::{Add, Div, Mul, Sub};
 
 use super::tape::Op;
 use super::{Tensor, Var};
@@ -48,6 +48,17 @@ impl<'t> Sub for Var<'t> {
     /// `a - b` with broadcasting; backward `g` and `-g`, unbroadcast.
     fn sub(self, rhs: Var<'t>) -> Var<'t> {
         self.binary(rhs, Op::Sub(self.idx, rhs.idx), |a, b| a - b)
+    }
+}
+
+impl<'t> Div for Var<'t> {
+    type Output = Var<'t>;
+
+    /// Elementwise `a / b` with broadcasting.
+    ///
+    /// Backward: `∂/∂a = g / b`, `∂/∂b = −g · a / b² = −g · out / b`.
+    fn div(self, rhs: Var<'t>) -> Var<'t> {
+        self.binary(rhs, Op::Div(self.idx, rhs.idx), |a, b| a / b)
     }
 }
 
@@ -150,6 +161,15 @@ mod tests {
     fn sub_gradcheck_with_broadcasting() {
         for (sa, sb) in BCAST {
             assert_gradients(|_, x| wsum(x[0] - x[1]), &[randn(sa, 1), randn(sb, 2)]);
+        }
+    }
+
+    #[test]
+    fn div_gradcheck_with_broadcasting() {
+        for (sa, sb) in BCAST {
+            // Keep the denominator away from zero.
+            let den = Tensor::rand_uniform(sb, 0.5, 2.0, &mut Rng::new(2));
+            assert_gradients(|_, x| wsum(x[0] / x[1]), &[randn(sa, 1), den]);
         }
     }
 }

@@ -19,6 +19,8 @@ pub(crate) enum Op {
     Mul(usize, usize),
     /// `a - b` with broadcasting.
     Sub(usize, usize),
+    /// `a / b` (elementwise) with broadcasting.
+    Div(usize, usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -135,6 +137,17 @@ impl Tape {
                         *b,
                         g.map(|gi| -gi).sum_to_shape(nodes[*b].value.shape()),
                     );
+                }
+                Op::Div(a, b) => {
+                    // d(a/b)/db = -a/b² = -out/b, reusing the forward value.
+                    let (va, vb, out) = (&nodes[*a].value, &nodes[*b].value, &nodes[i].value);
+                    accumulate(
+                        &mut grads,
+                        *a,
+                        g.zip_with(vb, |gi, y| gi / y).sum_to_shape(va.shape()),
+                    );
+                    let gb = g.zip_with(out, |gi, o| -gi * o).zip_with(vb, |t, y| t / y);
+                    accumulate(&mut grads, *b, gb.sum_to_shape(vb.shape()));
                 }
             }
             grads[i] = Some(g);
