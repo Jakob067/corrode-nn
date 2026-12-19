@@ -2,7 +2,7 @@
 name = "corrode-nn"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.86"
 description = "A neural network library from scratch: tensors, reverse-mode autograd and training, no ML frameworks."
 license = "MIT"
 readme = "README.md"
@@ -12,6 +12,7 @@ categories = ["science", "algorithms"]
 [dependencies]
 
 [dev-dependencies]
+criterion = "0.8"
 proptest = "1"
 
 [lints.rust]
