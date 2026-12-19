@@ -7,3 +7,5 @@
 //! The crate is built up in milestones (see the README). Every differentiable
 //! operation has a hand-written forward and backward pass, and every backward
 //! pass is verified against central finite differences.
+
+pub mod scalar;
