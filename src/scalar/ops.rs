@@ -89,6 +89,11 @@ impl<'t> Var<'t> {
     pub fn ln(self) -> Var<'t> {
         self.tape.push(self.value().ln(), Op::Ln(self.idx))
     }
+
+    /// Hyperbolic tangent; local derivative `1 − tanh²(a)`.
+    pub fn tanh(self) -> Var<'t> {
+        self.tape.push(self.value().tanh(), Op::Tanh(self.idx))
+    }
 }
 
 #[cfg(test)]
@@ -207,5 +212,21 @@ mod tests {
             assert_gradients(|_, v| v[0].ln(), &[x]);
         }
         assert_gradients(|_, v| v[0].exp().ln(), &[0.3]);
+    }
+
+    #[test]
+    fn tanh_gradcheck() {
+        for x in [-2.0, -0.3, 0.0, 0.8, 3.0] {
+            assert_gradients(|_, v| v[0].tanh(), &[x]);
+        }
+    }
+
+    #[test]
+    fn tanh_saturates_without_nan() {
+        let t = Tape::new();
+        let x = t.var(50.0);
+        let y = x.tanh();
+        assert_eq!(y.value(), 1.0);
+        assert_eq!(y.backward().wrt(x), 0.0);
     }
 }

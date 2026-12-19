@@ -30,6 +30,8 @@ pub(crate) enum Op {
     Exp(usize),
     /// natural logarithm of `a`
     Ln(usize),
+    /// `tanh(a)`
+    Tanh(usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -130,6 +132,7 @@ impl Tape {
                 Op::Powf(a, p) => grads[a] += g * p * nodes[a].value.powf(p - 1.0),
                 Op::Exp(a) => grads[a] += g * node.value,
                 Op::Ln(a) => grads[a] += g / nodes[a].value,
+                Op::Tanh(a) => grads[a] += g * (1.0 - node.value * node.value),
             }
         }
         Grads { tape_id: self.id, grads }
