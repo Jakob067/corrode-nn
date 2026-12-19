@@ -193,6 +193,16 @@ impl<'t> Var<'t> {
         let value = self.tape.with_value(self.idx, |a| a.clone().reshape(shape));
         self.tape.push(value, Op::Reshape(self.idx))
     }
+
+    /// Swaps the last two axes; backward transposes the gradient back.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there are fewer than two axes.
+    pub fn transpose(self) -> Var<'t> {
+        let value = self.tape.with_value(self.idx, Tensor::transpose);
+        self.tape.push(value, Op::Transpose(self.idx))
+    }
 }
 
 #[cfg(test)]
@@ -373,5 +383,11 @@ mod tests {
     fn reshape_gradcheck() {
         assert_gradients(|_, x| wsum(x[0].reshape(&[3, 2])), &[randn(&[2, 3], 1)]);
         assert_gradients(|_, x| wsum(x[0].reshape(&[6])), &[randn(&[2, 3], 1)]);
+    }
+
+    #[test]
+    fn transpose_gradcheck() {
+        assert_gradients(|_, x| wsum(x[0].transpose()), &[randn(&[2, 3], 1)]);
+        assert_gradients(|_, x| wsum(x[0].transpose()), &[randn(&[2, 3, 4], 1)]);
     }
 }

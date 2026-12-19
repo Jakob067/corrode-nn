@@ -39,6 +39,8 @@ pub(crate) enum Op {
     SumAxis(usize, usize),
     /// Same elements, new shape.
     Reshape(usize),
+    /// Swap of the last two axes.
+    Transpose(usize),
 }
 
 /// One recorded operation: its forward value and how it was produced.
@@ -212,6 +214,7 @@ impl Tape {
                 Op::Reshape(a) => {
                     accumulate(&mut grads, *a, g.clone().reshape(nodes[*a].value.shape()));
                 }
+                Op::Transpose(a) => accumulate(&mut grads, *a, g.transpose()),
             }
             grads[i] = Some(g);
         }
