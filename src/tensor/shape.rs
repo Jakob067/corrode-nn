@@ -71,6 +71,37 @@ pub fn broadcast_strides(shape: &[usize], target: &[usize]) -> Vec<usize> {
     (0..target.len()).map(|i| if i < off || shape[i - off] == 1 { 0 } else { s[i - off] }).collect()
 }
 
+/// Visits every multi-index of `shape` in row-major order and calls `f` with
+/// the matching flat offset under each of the `K` stride vectors.
+///
+/// Offsets are updated incrementally like a car odometer: bump the last axis
+/// and carry into earlier axes on overflow. That costs O(1) amortised per
+/// element instead of a division per axis.
+pub(crate) fn odometer<const K: usize>(
+    shape: &[usize],
+    strides: [&[usize]; K],
+    mut f: impl FnMut([usize; K]),
+) {
+    let mut idx = vec![0usize; shape.len()];
+    let mut off = [0usize; K];
+    for _ in 0..numel(shape) {
+        f(off);
+        for d in (0..shape.len()).rev() {
+            idx[d] += 1;
+            for (o, s) in off.iter_mut().zip(&strides) {
+                *o += s[d];
+            }
+            if idx[d] < shape[d] {
+                break;
+            }
+            for (o, s) in off.iter_mut().zip(&strides) {
+                *o -= s[d] * shape[d];
+            }
+            idx[d] = 0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +131,15 @@ mod tests {
         assert_eq!(broadcast_strides(&[3], &[2, 3]), vec![0, 1]);
         assert_eq!(broadcast_strides(&[2, 1], &[2, 3]), vec![1, 0]);
         assert_eq!(broadcast_strides(&[], &[2, 3]), vec![0, 0]);
+    }
+
+    #[test]
+    fn odometer_walks_broadcast_offsets_in_order() {
+        let mut seen = Vec::new();
+        let out = [2, 3];
+        let a = broadcast_strides(&[2, 1], &out);
+        let b = broadcast_strides(&[3], &out);
+        odometer(&out, [&a, &b], |[i, j]| seen.push((i, j)));
+        assert_eq!(seen, vec![(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)]);
     }
 }

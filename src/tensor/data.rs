@@ -1,6 +1,6 @@
 //! The dense [`Tensor`] value type and its (non-differentiable) kernels.
 
-use super::shape::numel;
+use super::shape::{broadcast_shapes, broadcast_strides, numel, odometer};
 use crate::rng::Rng;
 
 /// A dense n-dimensional array of `f64` in contiguous row-major order.
@@ -123,6 +123,40 @@ impl Tensor {
         Tensor::new(self.data, shape)
     }
 
+    /// Applies `f` to every element.
+    pub fn map(&self, f: impl Fn(f64) -> f64) -> Tensor {
+        Tensor { shape: self.shape.clone(), data: self.data.iter().map(|&x| f(x)).collect() }
+    }
+
+    /// Combines two tensors elementwise with NumPy broadcasting.
+    ///
+    /// ```
+    /// use corrode_nn::tensor::Tensor;
+    ///
+    /// let x = Tensor::new(vec![1.0, 2.0, 3.0, 4.0], &[2, 2]);
+    /// let col = Tensor::new(vec![10.0, 20.0], &[2, 1]);
+    /// let y = x.zip_with(&col, |a, b| a + b);
+    /// assert_eq!(y.data(), &[11.0, 12.0, 23.0, 24.0]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shapes cannot be broadcast together.
+    pub fn zip_with(&self, other: &Tensor, f: impl Fn(f64, f64) -> f64) -> Tensor {
+        if self.shape == other.shape {
+            let data = self.data.iter().zip(&other.data).map(|(&a, &b)| f(a, b)).collect();
+            return Tensor { shape: self.shape.clone(), data };
+        }
+        let shape = broadcast_shapes(&self.shape, &other.shape).unwrap_or_else(|| {
+            panic!("cannot broadcast shapes {:?} and {:?}", self.shape, other.shape)
+        });
+        let sa = broadcast_strides(&self.shape, &shape);
+        let sb = broadcast_strides(&other.shape, &shape);
+        let mut data = Vec::with_capacity(numel(&shape));
+        odometer(&shape, [&sa, &sb], |[i, j]| data.push(f(self.data[i], other.data[j])));
+        Tensor { shape, data }
+    }
+
     /// `true` if shapes match and every pair of elements differs by at most
     /// `tol` (absolutely).
     pub fn approx_eq(&self, other: &Tensor, tol: f64) -> bool {
@@ -175,5 +209,24 @@ mod tests {
         assert_eq!(a, Tensor::randn(&[3, 4], &mut Rng::new(1)));
         let u = Tensor::rand_uniform(&[100], -1.0, 1.0, &mut Rng::new(2));
         assert!(u.data().iter().all(|v| (-1.0..1.0).contains(v)));
+    }
+
+    #[test]
+    fn zip_with_broadcasts_rows_columns_and_scalars() {
+        let x = Tensor::new(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3]);
+        let row = Tensor::new(vec![10.0, 20.0, 30.0], &[3]);
+        assert_eq!(x.zip_with(&row, |a, b| a + b).data(), &[11.0, 22.0, 33.0, 14.0, 25.0, 36.0]);
+        let s = Tensor::scalar(2.0);
+        assert_eq!(s.zip_with(&x, |a, b| a * b).data(), &[2.0, 4.0, 6.0, 8.0, 10.0, 12.0]);
+        let col = Tensor::new(vec![1.0, 2.0], &[2, 1]);
+        let outer = col.zip_with(&row, |a, b| a * b);
+        assert_eq!(outer.shape(), &[2, 3]);
+        assert_eq!(outer.data(), &[10.0, 20.0, 30.0, 20.0, 40.0, 60.0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot broadcast")]
+    fn zip_with_rejects_incompatible_shapes() {
+        let _ = Tensor::zeros(&[2, 3]).zip_with(&Tensor::zeros(&[2]), |a, _| a);
     }
 }
