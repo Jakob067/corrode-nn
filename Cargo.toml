@@ -10,6 +10,7 @@ keywords = ["autograd", "neural-network", "deep-learning", "machine-learning"]
 categories = ["science", "algorithms"]
 
 [dependencies]
+rayon = "1"
 
 [dev-dependencies]
 criterion = "0.8"
