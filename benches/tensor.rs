@@ -1,4 +1,4 @@
-//! Baseline benchmarks for tensor autograd (milestone 2).
+//! Benchmarks for tensor autograd (milestones 2 and 5).
 //!
 //! Results are recorded in `docs/benchmarks.md`. Run with
 //! `cargo bench --bench tensor`.
@@ -9,10 +9,10 @@ use corrode_nn::rng::Rng;
 use corrode_nn::tensor::{Tape, Tensor};
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 
-/// Forward matmul kernel on square matrices (i-k-j order, single thread).
+/// Forward matmul kernel on square matrices.
 fn matmul(c: &mut Criterion) {
     let mut g = c.benchmark_group("matmul_square");
-    for n in [64usize, 128, 256] {
+    for n in [16usize, 64, 128, 256, 512] {
         let mut rng = Rng::new(0);
         let a = Tensor::randn(&[n, n], &mut rng);
         let b = Tensor::randn(&[n, n], &mut rng);
@@ -21,6 +21,17 @@ fn matmul(c: &mut Criterion) {
             bch.iter(|| black_box(a.matmul(&b)));
         });
     }
+    g.finish();
+}
+
+/// The first layer of the MNIST MLP: a wide, non-square product.
+fn matmul_mnist(c: &mut Criterion) {
+    let mut rng = Rng::new(0);
+    let a = Tensor::randn(&[64, 784], &mut rng);
+    let b = Tensor::randn(&[784, 128], &mut rng);
+    let mut g = c.benchmark_group("matmul_rect");
+    g.throughput(Throughput::Elements(2 * 64 * 784 * 128));
+    g.bench_function("64x784x128", |bch| bch.iter(|| black_box(a.matmul(&b))));
     g.finish();
 }
 
@@ -76,5 +87,5 @@ fn mlp_mnist_step(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, matmul, mlp_small_step, mlp_mnist_step);
+criterion_group!(benches, matmul, matmul_mnist, mlp_small_step, mlp_mnist_step);
 criterion_main!(benches);
