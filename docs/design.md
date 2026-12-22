@@ -158,3 +158,47 @@ softmax),
 from `log_softmax`, `pick` (select one entry per row) and `mean`, with no
 fused kernel, so the autograd engine has to get it right on its own. The tests
 check the result against the closed form `∂CE/∂z = (softmax(z) − onehot(t)) / N`.
+
+## 5. Training on MNIST (milestone 3)
+
+### Data
+
+MNIST ships as four IDX files. Each starts with a big-endian header: a magic
+number whose third byte is the element type (`0x08` = unsigned byte) and
+whose fourth byte is the number of dimensions, then one `u32` per dimension.
+The raw values follow. The parser takes `&[u8]` and returns a `Result`, so it
+is tested on hand-built byte strings without touching the dataset.
+
+Pixels are scaled to `[0, 1]` and then standardised with the **training
+set's** mean and standard deviation (about 0.1307 and 0.3081). The test set
+uses the training statistics too. Using the test set's own statistics would
+leak information about it into preprocessing.
+
+### Model
+
+`Sequential` is a list of layers: `Linear` and parameter-free activations. A
+`Linear` layer stores `W` as `[in, out]` and `b` as `[out]`, so a batch
+`X: [B, in]` maps to `X·W + b: [B, out]` with one matmul and a broadcast,
+with no transpose. As in milestone 1, the model owns its parameters as plain
+`Tensor`s and binds them to a fresh tape at every step.
+
+### Initialisation
+
+For `z = Σ_i w_i x_i` with independent zero-mean weights,
+`Var(z) = fan_in · Var(w) · E[x²]`. ReLU zeroes the negative half of a
+symmetric input, so `E[relu(z)²] = Var(z) / 2`. Keeping the scale constant
+from layer to layer therefore needs `Var(w) = 2 / fan_in` (He). Layers
+feeding `tanh`, and the final logit layer, use Xavier
+(`Var(w) = 2 / (fan_in + fan_out)`). Biases start at zero.
+
+### Mini-batch SGD
+
+The gradient of the mean loss over a uniformly sampled batch is an unbiased
+estimate of the full-dataset gradient, with variance shrinking like `1/B`.
+Each epoch shuffles the indices with `Rng::new(seed + epoch)`, so the batch
+order is different every epoch but fully reproducible.
+
+### Metrics
+
+Accuracy uses the arg-max of the logits. Softmax is monotonic, so it would
+not change which class wins and is skipped.

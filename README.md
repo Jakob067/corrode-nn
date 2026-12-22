@@ -14,7 +14,7 @@ pass is checked against finite differences.
 |---|-----------|--------|
 | 1 | Scalar autograd (micrograd-style) | done |
 | 2 | Tensor autograd (n-d tensors, broadcasting, matmul) | done |
-| 3 | MLP + MNIST | planned |
+| 3 | MLP + MNIST | done |
 | 4 | Optimizers: SGD (momentum), Adam | planned |
 | 5 | Performance: rayon, blocked matmul, benchmarks | planned |
 | 6 | Tiny char-level Transformer | planned |
@@ -38,6 +38,13 @@ accuracy):
 
 ```bash
 cargo run --release --example moons
+```
+
+Train an MLP on MNIST (98.0% test accuracy after 10 epochs):
+
+```bash
+scripts/fetch_mnist.sh
+cargo run --release --example mnist
 ```
 
 ## What's inside (milestone 1)
@@ -79,11 +86,18 @@ let grads = loss.backward();
 let dw = grads.wrt(w); // shape [3, 5]
 ```
 
+## What's inside (milestone 3)
+
+* `datasets` – an IDX parser, an MNIST loader that standardises with
+  training-set statistics only, and a seeded mini-batch iterator.
+* `nn::linear`, `nn::sequential` – dense layers and layer stacks on the
+  tensor engine; `nn::metrics` – classification accuracy.
+
 ## Design
 
 See [`docs/design.md`](docs/design.md) for how the autograd graph is stored and
 why, and [`docs/benchmarks.md`](docs/benchmarks.md) for recorded performance
-numbers.
+numbers. Training runs are in [`docs/experiments.md`](docs/experiments.md).
 
 ## Development
 

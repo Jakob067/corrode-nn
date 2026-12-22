@@ -385,6 +385,55 @@ impl Tensor {
         out
     }
 
+    /// Gathers the given indices along the first axis: a mini-batch from a
+    /// dataset tensor. Indices may repeat.
+    ///
+    /// ```
+    /// use corrode_nn::tensor::Tensor;
+    ///
+    /// let t = Tensor::new(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[3, 2]);
+    /// assert_eq!(t.select_rows(&[2, 0]).data(), &[5.0, 6.0, 1.0, 2.0]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics on a 0-d tensor or an out-of-range index.
+    pub fn select_rows(&self, rows: &[usize]) -> Tensor {
+        assert!(self.ndim() >= 1, "select_rows needs at least one axis");
+        let n = self.shape[0];
+        let row = numel(&self.shape[1..]);
+        let mut data = Vec::with_capacity(rows.len() * row);
+        for &r in rows {
+            assert!(r < n, "row {r} out of range for {n} rows");
+            data.extend_from_slice(&self.data[r * row..(r + 1) * row]);
+        }
+        let mut shape = self.shape.clone();
+        shape[0] = rows.len();
+        Tensor { shape, data }
+    }
+
+    /// Index of the largest element in each row (last axis); ties go to the
+    /// first. Applied to logits, this is the predicted class.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a 0-d tensor or an empty last axis.
+    pub fn argmax_rows(&self) -> Vec<usize> {
+        let n = self.row_len("argmax_rows");
+        self.data
+            .chunks_exact(n)
+            .map(|row| {
+                let mut best = 0;
+                for (j, &v) in row.iter().enumerate().skip(1) {
+                    if v > row[best] {
+                        best = j;
+                    }
+                }
+                best
+            })
+            .collect()
+    }
+
     /// `true` if shapes match and every pair of elements differs by at most
     /// `tol` (absolutely).
     pub fn approx_eq(&self, other: &Tensor, tol: f64) -> bool {
@@ -542,5 +591,20 @@ mod tests {
         let ls = Tensor::new(vec![-1e4, 0.0], &[2]).log_softmax();
         assert!(ls.data().iter().all(|v| v.is_finite()));
         assert_eq!(ls.data()[0], -1e4);
+    }
+
+    #[test]
+    fn select_rows_keeps_trailing_shape() {
+        let t = Tensor::new((0..12).map(f64::from).collect(), &[3, 2, 2]);
+        let s = t.select_rows(&[1, 1]);
+        assert_eq!(s.shape(), &[2, 2, 2]);
+        assert_eq!(s.data(), &[4.0, 5.0, 6.0, 7.0, 4.0, 5.0, 6.0, 7.0]);
+        assert_eq!(t.select_rows(&[]).shape(), &[0, 2, 2]);
+    }
+
+    #[test]
+    fn argmax_rows_prefers_first_on_ties() {
+        let t = Tensor::new(vec![0.1, 0.9, 0.0, 2.0, 2.0, -1.0], &[2, 3]);
+        assert_eq!(t.argmax_rows(), vec![1, 0]);
     }
 }
