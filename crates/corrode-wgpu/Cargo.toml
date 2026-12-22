@@ -1,0 +1,16 @@
+[package]
+name = "corrode-wgpu"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.86"
+description = "GPU matrix multiplication for corrode-nn, on wgpu."
+license = "MIT"
+
+[dependencies]
+bytemuck = "1"
+corrode-nn = { path = "../.." }
+pollster = "0.4"
+wgpu = { version = "26", default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "dx12", "wgsl"] }
+
+[lints]
+workspace = true

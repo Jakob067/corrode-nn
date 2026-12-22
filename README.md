@@ -18,7 +18,7 @@ pass is checked against finite differences.
 | 4 | Optimizers: SGD (momentum), Adam | done |
 | 5 | Performance: rayon, blocked matmul, benchmarks | done |
 | 6 | Tiny char-level Transformer | done |
-| 7 | Optional wgpu backend | maybe |
+| 7 | Optional: matmul on the GPU with wgpu | done (kernel only) |
 
 ## Quick look
 
@@ -123,6 +123,12 @@ let dw = grads.wrt(w); // shape [3, 5]
 * `datasets::text` – character vocabulary and training windows.
 * `nn::optim::warmup_cosine` – learning-rate schedule.
 
+## What's inside (milestone 7)
+
+* `crates/corrode-wgpu` – a stand-alone `f32` matmul on the GPU. It is not
+  connected to autograd; [`docs/design.md`](docs/design.md) §9 explains why.
+  Compare it with the CPU: `cargo run --release -p corrode-wgpu --example compare`.
+
 ## Design
 
 See [`docs/design.md`](docs/design.md) for how the autograd graph is stored and
@@ -133,8 +139,8 @@ numbers. Training runs are in [`docs/experiments.md`](docs/experiments.md).
 
 ```bash
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
 All experiments use fixed seeds and a self-contained PRNG, so results are
