@@ -7,6 +7,7 @@
 //! derivation of every backward rule.
 
 mod data;
+mod gemm;
 pub mod gradcheck;
 mod ops;
 pub mod shape;

@@ -217,8 +217,8 @@ fn propagate(nodes: &[Node], i: usize, g: &Tensor, grads: &mut [Option<Tensor>])
         Op::MatMul(a, b) => {
             // C = A·B  ⇒  dA = G·Bᵀ,  dB = Aᵀ·G  (docs/design.md §4).
             let (va, vb) = (&nodes[*a].value, &nodes[*b].value);
-            accumulate(grads, *a, g.matmul(&vb.transpose()));
-            accumulate(grads, *b, va.transpose().matmul(g));
+            accumulate(grads, *a, g.matmul_op(false, vb, true));
+            accumulate(grads, *b, va.matmul_op(true, g, false));
         }
         Op::LogSoftmax(a) => accumulate(grads, *a, log_softmax_backward(&nodes[i].value, g)),
         Op::Softmax(a) => accumulate(grads, *a, softmax_backward(&nodes[i].value, g)),
