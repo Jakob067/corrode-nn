@@ -74,6 +74,36 @@ impl Rng {
         ((u128::from(self.next_u64()) * n as u128) >> 64) as usize
     }
 
+    /// Index drawn with probability proportional to its weight.
+    ///
+    /// ```
+    /// use corrode_nn::rng::Rng;
+    ///
+    /// assert_eq!(Rng::new(0).weighted(&[0.0, 2.0, 0.0]), 1);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics unless the weights are non-negative with a positive, finite sum.
+    pub fn weighted(&mut self, weights: &[f64]) -> usize {
+        let total: f64 = weights.iter().sum();
+        assert!(
+            total > 0.0 && total.is_finite() && weights.iter().all(|&w| w >= 0.0),
+            "weights must be non-negative with a positive, finite sum"
+        );
+        let mut left = self.uniform() * total;
+        let mut last = 0;
+        for (i, &w) in weights.iter().enumerate().filter(|&(_, &w)| w > 0.0) {
+            if left < w {
+                return i;
+            }
+            left -= w;
+            last = i;
+        }
+        // Only reachable through rounding: fall back to the last candidate.
+        last
+    }
+
     /// Shuffles a slice in place (Fisher–Yates).
     pub fn shuffle<T>(&mut self, xs: &mut [T]) {
         for i in (1..xs.len()).rev() {
@@ -147,6 +177,19 @@ mod tests {
         let mut sorted = xs.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..50).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn weighted_matches_the_weights() {
+        let mut r = Rng::new(13);
+        let mut counts = [0; 4];
+        for _ in 0..100_000 {
+            counts[r.weighted(&[1.0, 0.0, 3.0, 6.0])] += 1;
+        }
+        assert_eq!(counts[1], 0);
+        for (i, p) in [(0, 0.1), (2, 0.3), (3, 0.6)] {
+            assert!((f64::from(counts[i]) / 1e5 - p).abs() < 0.01, "{counts:?}");
+        }
     }
 
     #[test]
