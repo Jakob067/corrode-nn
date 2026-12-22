@@ -3,7 +3,7 @@
 use rayon::prelude::*;
 
 use super::gemm::{GRAIN, MatRef, gemm};
-use super::shape::{broadcast_shapes, broadcast_strides, numel, odometer, strides};
+use super::shape::{broadcast_shapes, broadcast_strides, numel, runs, strides};
 use crate::rng::Rng;
 
 /// A row-major matrix, read as its transpose if `transpose` is set.
@@ -162,7 +162,16 @@ impl Tensor {
         let sa = broadcast_strides(&self.shape, &shape);
         let sb = broadcast_strides(&other.shape, &shape);
         let mut data = Vec::with_capacity(numel(&shape));
-        odometer(&shape, [&sa, &sb], |[i, j]| data.push(f(self.data[i], other.data[j])));
+        let n = shape.last().copied().unwrap_or(1);
+        runs(&shape, [&sa, &sb], |[i, j], steps| {
+            let (a, b) = (&self.data[i..], &other.data[j..]);
+            match steps {
+                [1, 1] => data.extend(a[..n].iter().zip(&b[..n]).map(|(&a, &b)| f(a, b))),
+                [1, 0] => data.extend(a[..n].iter().map(|&a| f(a, b[0]))),
+                [0, 1] => data.extend(b[..n].iter().map(|&b| f(a[0], b))),
+                [p, q] => data.extend((0..n).map(|e| f(a[e * p], b[e * q]))),
+            }
+        });
         Tensor { shape, data }
     }
 
@@ -180,7 +189,14 @@ impl Tensor {
         );
         let s = broadcast_strides(&self.shape, shape);
         let mut data = Vec::with_capacity(numel(shape));
-        odometer(shape, [&s], |[i]| data.push(self.data[i]));
+        let n = shape.last().copied().unwrap_or(1);
+        runs(shape, [&s], |[i], [step]| {
+            if step == 0 {
+                data.extend(std::iter::repeat_n(self.data[i], n));
+            } else {
+                data.extend_from_slice(&self.data[i..i + n]);
+            }
+        });
         Tensor { shape: shape.to_vec(), data }
     }
 
@@ -215,8 +231,18 @@ impl Tensor {
         );
         let s = broadcast_strides(shape, &self.shape);
         let mut out = vec![0.0; numel(shape)];
-        let mut src = self.data.iter();
-        odometer(&self.shape, [&s], |[t]| out[t] += src.next().copied().unwrap_or_default());
+        let n = self.shape.last().copied().unwrap_or(1);
+        let mut src = self.data.chunks_exact(n.max(1));
+        runs(&self.shape, [&s], |[t], [step]| {
+            let run = src.next().unwrap_or_default();
+            if step == 0 {
+                out[t] += run.iter().sum::<f64>();
+            } else {
+                for (o, x) in out[t..t + n].iter_mut().zip(run) {
+                    *o += x;
+                }
+            }
+        });
         Tensor { shape: shape.to_vec(), data: out }
     }
 
@@ -310,7 +336,14 @@ impl Tensor {
         let shape: Vec<usize> = axes.iter().map(|&a| self.shape[a]).collect();
         let from: Vec<usize> = axes.iter().map(|&a| s[a]).collect();
         let mut data = Vec::with_capacity(self.numel());
-        odometer(&shape, [&from], |[i]| data.push(self.data[i]));
+        let n = shape.last().copied().unwrap_or(1);
+        runs(&shape, [&from], |[i], [step]| {
+            if step == 1 {
+                data.extend_from_slice(&self.data[i..i + n]);
+            } else {
+                data.extend((0..n).map(|e| self.data[i + e * step]));
+            }
+        });
         Tensor { shape, data }
     }
 
