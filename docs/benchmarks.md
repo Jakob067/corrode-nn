@@ -69,3 +69,17 @@ The MNIST-sized step does about 3 matmuls of 64 × 784 × 128 (forward, and
 both backward products), roughly 38.5 MFLOP, in 2.35 ms. That is about
 16.4 GFLOP/s overall, close to the kernel's throughput, so at this size the
 matmul kernel is the bottleneck, as expected.
+
+## Milestone 3: MNIST training baseline (2026-12-22)
+
+`cargo run --release --example mnist`: 784-128-10, batch 64, 10 epochs of
+60 000 images, including a full test-set evaluation per epoch.
+
+| | Time |
+|---|---|
+| 10 epochs | 21.3 s |
+| per epoch | 2.13 s |
+| per step (938 steps per epoch) | ~2.27 ms |
+
+This agrees with the 2.35 ms measured by the isolated step benchmark, so
+batching and evaluation add little on top of the matmuls.
