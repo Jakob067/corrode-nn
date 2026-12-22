@@ -124,3 +124,18 @@ thread about 10% on the MNIST step (647 → 705 µs).
 Losses and accuracies match the milestone 3 run to every printed digit. Threads
 help less here than at 512 × 512 because the batch is small. The rest of the
 step is copying parameters onto the tape, elementwise ops and the update.
+
+## Milestone 6: Transformer step (2026-12-22)
+
+`cargo run --release --example char_transformer -- 40` (batch 32 × 64
+characters, 366 946 parameters), 18 threads, wall time including ten
+validation passes.
+
+| | 40 steps |
+|---|---|
+| per-element broadcasting | 5.5 s |
+| broadcasting by runs | 3.7 s |
+
+A profile showed about 30% of the time in the broadcasting loop, which called
+a closure per element. Handling the last axis as one tight loop lets it
+vectorise. Forward values and gradients are unchanged.
