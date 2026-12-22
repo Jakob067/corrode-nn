@@ -1,4 +1,4 @@
-//! Baseline benchmarks for tensor autograd (milestone 2).
+//! Benchmarks for tensor autograd (milestones 2 and 5).
 //!
 //! Results are recorded in `docs/benchmarks.md`. Run with
 //! `cargo bench --bench tensor`.
@@ -9,10 +9,10 @@ use corrode_nn::rng::Rng;
 use corrode_nn::tensor::{Tape, Tensor};
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 
-/// Forward matmul kernel on square matrices (i-k-j order, single thread).
+/// Forward matmul kernel on square matrices.
 fn matmul(c: &mut Criterion) {
     let mut g = c.benchmark_group("matmul_square");
-    for n in [64usize, 128, 256] {
+    for n in [16usize, 64, 128, 256, 512] {
         let mut rng = Rng::new(0);
         let a = Tensor::randn(&[n, n], &mut rng);
         let b = Tensor::randn(&[n, n], &mut rng);
@@ -21,6 +21,17 @@ fn matmul(c: &mut Criterion) {
             bch.iter(|| black_box(a.matmul(&b)));
         });
     }
+    g.finish();
+}
+
+/// The first layer of the MNIST MLP: a wide, non-square product.
+fn matmul_mnist(c: &mut Criterion) {
+    let mut rng = Rng::new(0);
+    let a = Tensor::randn(&[64, 784], &mut rng);
+    let b = Tensor::randn(&[784, 128], &mut rng);
+    let mut g = c.benchmark_group("matmul_rect");
+    g.throughput(Throughput::Elements(2 * 64 * 784 * 128));
+    g.bench_function("64x784x128", |bch| bch.iter(|| black_box(a.matmul(&b))));
     g.finish();
 }
 
@@ -41,14 +52,14 @@ fn mlp_small_step(c: &mut Criterion) {
             let t = Tape::new();
             let ps: Vec<_> =
                 params.iter().map(|(w, b)| (t.var(w.clone()), t.var(b.clone()))).collect();
-            let mut h = t.var(x.clone());
+            let mut h = t.constant(x.clone());
             for (l, &(w, b)) in ps.iter().enumerate() {
                 h = h.matmul(w.transpose()) + b;
                 if l + 1 < ps.len() {
                     h = h.tanh();
                 }
             }
-            let d = h - t.var(y.clone());
+            let d = h - t.constant(y.clone());
             let grads = (d * d).mean().backward();
             black_box(ps.iter().map(|&(w, _)| grads.wrt(w).sum_all()).sum::<f64>())
         });
@@ -69,12 +80,12 @@ fn mlp_mnist_step(c: &mut Criterion) {
             let t = Tape::new();
             let (vw1, vb1, vw2, vb2) =
                 (t.var(w1.clone()), t.var(b1.clone()), t.var(w2.clone()), t.var(b2.clone()));
-            let logits = (t.var(x.clone()).matmul(vw1) + vb1).relu().matmul(vw2) + vb2;
+            let logits = (t.constant(x.clone()).matmul(vw1) + vb1).relu().matmul(vw2) + vb2;
             let grads = logits.cross_entropy(&targets).backward();
             black_box(grads.wrt(vw1).sum_all() + grads.wrt(vw2).sum_all())
         });
     });
 }
 
-criterion_group!(benches, matmul, mlp_small_step, mlp_mnist_step);
+criterion_group!(benches, matmul, matmul_mnist, mlp_small_step, mlp_mnist_step);
 criterion_main!(benches);

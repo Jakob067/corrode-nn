@@ -1,5 +1,6 @@
 //! The dense [`Tensor`] value type and its (non-differentiable) kernels.
 
+use super::gemm::{MatRef, gemm};
 use super::shape::{broadcast_shapes, broadcast_strides, numel, odometer};
 use crate::rng::Rng;
 
@@ -279,9 +280,7 @@ impl Tensor {
 
     /// Matrix product of two 2-D tensors: `[M, K] · [K, N] → [M, N]`.
     ///
-    /// Uses i-k-j loop order: for each row of `A` and each `k`, add
-    /// `A[i, k] · B[k, :]` into `C[i, :]`. Both inner accesses are contiguous,
-    /// which is much friendlier to the cache than the textbook i-j-k order.
+    /// Uses a cache-blocked kernel with packing (`docs/design.md` §7).
     ///
     /// ```
     /// use corrode_nn::tensor::Tensor;
@@ -295,21 +294,29 @@ impl Tensor {
     ///
     /// Panics unless both are 2-D with matching inner dimensions.
     pub fn matmul(&self, other: &Tensor) -> Tensor {
+        self.matmul_op(false, other, false)
+    }
+
+    /// `op(self) · op(other)`, where `op` transposes if its flag is set. The
+    /// kernel reads transposed operands in place, so the backward pass of
+    /// matmul needs no transposed copies.
+    pub(crate) fn matmul_op(&self, t_self: bool, other: &Tensor, t_other: bool) -> Tensor {
         assert!(
-            self.ndim() == 2 && other.ndim() == 2 && self.shape[1] == other.shape[0],
+            self.ndim() == 2 && other.ndim() == 2,
             "matmul shape mismatch: {:?} · {:?}",
             self.shape,
             other.shape
         );
-        let (m, k, n) = (self.shape[0], self.shape[1], other.shape[1]);
+        let dims = |x: &Tensor, transpose| {
+            let (rows, cols) = (x.shape[0], x.shape[1]);
+            if transpose { (cols, rows) } else { (rows, cols) }
+        };
+        let ((m, k), (k2, n)) = (dims(self, t_self), dims(other, t_other));
+        assert!(k == k2, "matmul shape mismatch: {:?} · {:?}", self.shape, other.shape);
+        let a = MatRef::new(&self.data, self.shape[0], self.shape[1]);
+        let b = MatRef::new(&other.data, other.shape[0], other.shape[1]);
         let mut out = vec![0.0; m * n];
-        for (c_row, a_row) in out.chunks_exact_mut(n.max(1)).zip(self.data.chunks_exact(k.max(1))) {
-            for (&a, b_row) in a_row.iter().zip(other.data.chunks_exact(n.max(1))) {
-                for (c, &b) in c_row.iter_mut().zip(b_row) {
-                    *c += a * b;
-                }
-            }
-        }
+        gemm(if t_self { a.t() } else { a }, if t_other { b.t() } else { b }, &mut out);
         Tensor { shape: vec![m, n], data: out }
     }
 

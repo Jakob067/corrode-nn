@@ -133,7 +133,7 @@ impl Sequential {
     pub fn predict(&self, x: &Tensor) -> Tensor {
         let tape = Tape::new();
         let params = self.bind(&tape);
-        self.forward(&params, tape.var(x.clone())).value()
+        self.forward(&params, tape.constant(x.clone())).value()
     }
 }
 

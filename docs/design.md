@@ -93,13 +93,15 @@ training curves no matter which dependency versions are installed.
 A `Tensor` is an owned, contiguous, row-major `Vec<f64>` plus a shape. There
 are no strides and no views. Views (zero-copy transpose or slicing) save
 copies, but then every kernel must handle arbitrary strides. We copy instead
-and keep each kernel a simple loop over contiguous memory. Views can come back
-in milestone 5 if profiling shows the copies matter.
+and keep each kernel a simple loop over contiguous memory. Matmul is the one
+exception: its kernel can read an operand as transposed (section 7).
 
 The element type is `f64`. Finite-difference gradient checks need it: in
 `f32` the round-off term `ε/h` alone is about `1e-3`, so a check could not
 tell a subtly wrong backward rule from noise. PyTorch's `gradcheck` also
-requires double precision. A generic float type is a milestone 5 question.
+requires double precision. `f32` would roughly double throughput, but making
+every type generic over the float would cost more clarity than that is worth
+here.
 
 ### Tape
 
@@ -136,8 +138,7 @@ For `C = A·B` with `A: [M, K]`, `B: [K, N]`, `C_ij = Σ_k A_ik B_kj`:
 ∂L/∂B_kj = Σ_i A_ik G_ij      ⇒  ∂L/∂B = Aᵀ · G    ([K, M]·[M, N])
 ```
 
-where `G = ∂L/∂C`. The forward kernel uses i-k-j loop order, so the inner
-loop runs over contiguous rows of both `B` and `C`.
+where `G = ∂L/∂C`. Section 7 describes the kernel.
 
 ### Softmax family (along the last axis)
 
@@ -237,3 +238,51 @@ parameters with large gradients would be decayed less.
 `clip_grad_norm` rescales all gradients by one factor if their joint norm is
 too large. It bounds the step after an unusual batch while keeping the
 direction.
+
+## 7. Fast matrix multiply (milestone 5)
+
+Profiling is simple here: a training step is mostly matmul. The first version
+used i-k-j loop order, whose inner loop `C[i, :] += A[i, k] · B[k, :]` is
+contiguous and vectorises well, but it loads and stores a row of `C` for
+every single `k`. The arithmetic waits for memory.
+
+### Micro-kernel
+
+`src/tensor/gemm.rs` computes `C` in tiles of 6 × 8. A whole tile is held in
+vector registers while the loop runs over `k`, so `C` is touched once per
+block instead of once per `k`. The tile size follows from the register file:
+on AArch64, 6 × 8 doubles fill 24 of 32 registers, leaving room for one row of
+`B` (4) and the broadcast elements of `A`. The kernel is ordinary safe Rust on
+fixed-size arrays, which LLVM turns into fused multiply-adds.
+
+### Packing and blocking
+
+The kernel reads both inputs strictly in order, because they are first copied
+("packed") into slivers of matching width. Packing is `O(n²)` work against
+`O(n³)` arithmetic. Three things follow:
+
+* `k` is split into blocks of `KC = 256` so that one sliver of `B` stays in L1,
+  and `A` into blocks of `MC = 96` rows so that a packed block stays in L2.
+* A transposed operand only changes the strides used while packing. The
+  backward products `G·Bᵀ` and `Aᵀ·G` need no transposed copies.
+* Tiny products skip all this and use the plain loop.
+
+### Threads
+
+Rows of `C` are divided among rayon tasks, which share the packed `B`. Each
+element is computed by the same operations in the same order whichever thread
+does it, so results are bit-for-bit identical for any thread count, and a test
+checks that.
+
+Threads are not free. The first attempt opened one parallel region per `KC`
+block with as many pieces as threads, and on 18 cores it was *slower* than one
+core for MNIST-sized products. Packing all of `B` first leaves a single
+region per product, and every task gets at least 2²¹ multiply-adds.
+
+### Constants
+
+The gradient of the loss with respect to the input batch is never used, yet
+computing it (`G·Wᵀ` in the first layer) was a third of all matmul work.
+`Tape::constant` marks such leaves. A node needs a gradient only if one of its
+parents does, and backward skips the rest. Asking for a constant's gradient
+panics, because returning zero would be wrong.

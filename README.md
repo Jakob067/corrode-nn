@@ -16,7 +16,7 @@ pass is checked against finite differences.
 | 2 | Tensor autograd (n-d tensors, broadcasting, matmul) | done |
 | 3 | MLP + MNIST | done |
 | 4 | Optimizers: SGD (momentum), Adam | done |
-| 5 | Performance: rayon, blocked matmul, benchmarks | planned |
+| 5 | Performance: rayon, blocked matmul, benchmarks | done |
 | 6 | Tiny char-level Transformer | planned |
 | 7 | Optional wgpu backend | maybe |
 
@@ -40,7 +40,8 @@ accuracy):
 cargo run --release --example moons
 ```
 
-Train an MLP on MNIST (98.0% test accuracy after 10 epochs):
+Train an MLP on MNIST (98.0% test accuracy after 10 epochs, about 5 s on an
+M5 Pro):
 
 ```bash
 scripts/fetch_mnist.sh
@@ -98,6 +99,14 @@ let dw = grads.wrt(w); // shape [3, 5]
 * `nn::optim` – SGD with momentum and Adam/AdamW behind one `Optimizer` trait,
   plus gradient clipping by global norm. Try them with
   `cargo run --release --example mnist -- 10 adam`.
+
+## What's inside (milestone 5)
+
+* A packed, cache-blocked and multi-threaded matmul in safe Rust: about
+  56 GFLOP/s (`f64`) on one M5 Pro core and 370 on all 18, up from 19.
+  Results are bit-for-bit identical for any number of threads.
+* `Tape::constant` – leaves without gradients, so that no work is spent on the
+  gradient of the training data.
 
 ## Design
 

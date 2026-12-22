@@ -52,18 +52,58 @@ pub(crate) enum Op {
     Pick(usize, Vec<usize>),
 }
 
+impl Op {
+    /// Whether any parent satisfies `f`; `false` for leaves.
+    fn any_parent(&self, f: impl Fn(usize) -> bool) -> bool {
+        match self {
+            Op::Leaf => false,
+            Op::Add(a, b) | Op::Mul(a, b) | Op::Sub(a, b) | Op::Div(a, b) | Op::MatMul(a, b) => {
+                f(*a) || f(*b)
+            }
+            Op::Sum(a)
+            | Op::Neg(a)
+            | Op::Exp(a)
+            | Op::Ln(a)
+            | Op::Tanh(a)
+            | Op::Relu(a)
+            | Op::Sigmoid(a)
+            | Op::Powf(a, _)
+            | Op::SumAxis(a, _)
+            | Op::Reshape(a)
+            | Op::Transpose(a)
+            | Op::LogSoftmax(a)
+            | Op::Softmax(a)
+            | Op::Pick(a, _) => f(*a),
+        }
+    }
+}
+
 /// One recorded operation: its forward value and how it was produced.
 #[derive(Debug, Clone)]
 pub(crate) struct Node {
     pub(crate) value: Tensor,
     pub(crate) op: Op,
+    /// Whether any non-constant leaf influences this node.
+    needs_grad: bool,
 }
 
-/// Adds `g` into the gradient slot `idx`, allocating it on first use.
-fn accumulate(grads: &mut [Option<Tensor>], idx: usize, g: Tensor) {
-    match &mut grads[idx] {
-        Some(acc) => acc.accumulate(&g),
-        slot @ None => *slot = Some(g),
+/// The gradient slots of a backward sweep in progress.
+struct Slots<'a> {
+    nodes: &'a [Node],
+    grads: Vec<Option<Tensor>>,
+}
+
+impl Slots<'_> {
+    /// Adds `g()` into the gradient of node `idx`, allocating it on first
+    /// use. For constants `g` is not even computed.
+    fn add(&mut self, idx: usize, g: impl FnOnce() -> Tensor) {
+        if !self.nodes[idx].needs_grad {
+            return;
+        }
+        match &mut self.grads[idx] {
+            Some(acc) => acc.accumulate(&g()),
+            slot @ None => *slot = Some(g()),
+        }
     }
 }
 
@@ -90,12 +130,28 @@ impl Tape {
         Self { id: NEXT_TAPE_ID.fetch_add(1, Ordering::Relaxed), nodes: RefCell::new(Vec::new()) }
     }
 
-    /// Records an input (leaf) tensor.
+    /// Records an input (leaf) tensor that gradients flow to.
     pub fn var(&self, value: Tensor) -> Var<'_> {
-        self.push(value, Op::Leaf)
+        self.record(value, Op::Leaf, true)
     }
 
-    /// Records a 0-dimensional constant.
+    /// Records a tensor that no gradient is needed for, such as a batch of
+    /// training data. The backward pass skips every node that depends on
+    /// constants only, which for an MLP's input saves a full matmul.
+    ///
+    /// ```
+    /// use corrode_nn::tensor::{Tape, Tensor};
+    ///
+    /// let tape = Tape::new();
+    /// let x = tape.constant(Tensor::scalar(3.0));
+    /// let w = tape.scalar(2.0);
+    /// assert_eq!((w * x).backward().wrt(w).item(), 3.0);
+    /// ```
+    pub fn constant(&self, value: Tensor) -> Var<'_> {
+        self.record(value, Op::Leaf, false)
+    }
+
+    /// Records a 0-dimensional input; shorthand for [`Tape::var`].
     pub fn scalar(&self, value: f64) -> Var<'_> {
         self.var(Tensor::scalar(value))
     }
@@ -111,9 +167,14 @@ impl Tape {
     }
 
     pub(crate) fn push(&self, value: Tensor, op: Op) -> Var<'_> {
+        let needs_grad = op.any_parent(|p| self.nodes.borrow()[p].needs_grad);
+        self.record(value, op, needs_grad)
+    }
+
+    fn record(&self, value: Tensor, op: Op, needs_grad: bool) -> Var<'_> {
         let mut nodes = self.nodes.borrow_mut();
         let idx = nodes.len();
-        nodes.push(Node { value, op });
+        nodes.push(Node { value, op, needs_grad });
         Var { tape: self, idx }
     }
 
@@ -131,15 +192,15 @@ impl Tape {
             "backward needs a one-element output, got shape {:?}",
             out_value.shape()
         );
-        let mut grads: Vec<Option<Tensor>> = vec![None; out + 1];
-        grads[out] = Some(Tensor::full(out_value.shape(), 1.0));
+        let mut slots = Slots { nodes: &nodes, grads: vec![None; out + 1] };
+        slots.add(out, || Tensor::full(out_value.shape(), 1.0));
         for i in (0..=out).rev() {
             // No gradient reached this node: nothing to propagate.
-            let Some(g) = grads[i].take() else { continue };
-            propagate(&nodes, i, &g, &mut grads);
-            grads[i] = Some(g);
+            let Some(g) = slots.grads[i].take() else { continue };
+            propagate(&mut slots, i, &g);
+            slots.grads[i] = Some(g);
         }
-        Grads { tape_id: self.id, grads }
+        Grads { tape_id: self.id, grads: slots.grads }
     }
 }
 
@@ -149,57 +210,54 @@ impl Tape {
 /// One arm per op keeps every derivative visible in one place, which is worth
 /// more here than short functions, hence the lint allowance.
 #[allow(clippy::too_many_lines)]
-fn propagate(nodes: &[Node], i: usize, g: &Tensor, grads: &mut [Option<Tensor>]) {
+fn propagate(slots: &mut Slots<'_>, i: usize, g: &Tensor) {
+    let nodes = slots.nodes;
     match &nodes[i].op {
         Op::Leaf => {}
         Op::Sum(a) => {
             let shape = nodes[*a].value.shape();
-            accumulate(grads, *a, Tensor::full(shape, g.item()));
+            slots.add(*a, || Tensor::full(shape, g.item()));
         }
         Op::Add(a, b) => {
-            accumulate(grads, *a, g.sum_to_shape(nodes[*a].value.shape()));
-            accumulate(grads, *b, g.sum_to_shape(nodes[*b].value.shape()));
+            slots.add(*a, || g.sum_to_shape(nodes[*a].value.shape()));
+            slots.add(*b, || g.sum_to_shape(nodes[*b].value.shape()));
         }
         Op::Mul(a, b) => {
             let (va, vb) = (&nodes[*a].value, &nodes[*b].value);
-            accumulate(grads, *a, g.zip_with(vb, |gi, y| gi * y).sum_to_shape(va.shape()));
-            accumulate(grads, *b, g.zip_with(va, |gi, x| gi * x).sum_to_shape(vb.shape()));
+            slots.add(*a, || g.zip_with(vb, |gi, y| gi * y).sum_to_shape(va.shape()));
+            slots.add(*b, || g.zip_with(va, |gi, x| gi * x).sum_to_shape(vb.shape()));
         }
         Op::Sub(a, b) => {
-            accumulate(grads, *a, g.sum_to_shape(nodes[*a].value.shape()));
-            accumulate(grads, *b, g.map(|gi| -gi).sum_to_shape(nodes[*b].value.shape()));
+            slots.add(*a, || g.sum_to_shape(nodes[*a].value.shape()));
+            slots.add(*b, || g.map(|gi| -gi).sum_to_shape(nodes[*b].value.shape()));
         }
         Op::Div(a, b) => {
             // d(a/b)/db = -a/b² = -out/b, reusing the forward value.
             let (va, vb, out) = (&nodes[*a].value, &nodes[*b].value, &nodes[i].value);
-            accumulate(grads, *a, g.zip_with(vb, |gi, y| gi / y).sum_to_shape(va.shape()));
+            slots.add(*a, || g.zip_with(vb, |gi, y| gi / y).sum_to_shape(va.shape()));
             let gb = g.zip_with(out, |gi, o| -gi * o).zip_with(vb, |t, y| t / y);
-            accumulate(grads, *b, gb.sum_to_shape(vb.shape()));
+            slots.add(*b, || gb.sum_to_shape(vb.shape()));
         }
-        Op::Neg(a) => accumulate(grads, *a, g.map(|gi| -gi)),
+        Op::Neg(a) => slots.add(*a, || g.map(|gi| -gi)),
         Op::Exp(a) => {
-            accumulate(grads, *a, g.zip_with(&nodes[i].value, |gi, y| gi * y));
+            slots.add(*a, || g.zip_with(&nodes[i].value, |gi, y| gi * y));
         }
         Op::Ln(a) => {
-            accumulate(grads, *a, g.zip_with(&nodes[*a].value, |gi, x| gi / x));
+            slots.add(*a, || g.zip_with(&nodes[*a].value, |gi, x| gi / x));
         }
         Op::Tanh(a) => {
-            accumulate(grads, *a, g.zip_with(&nodes[i].value, |gi, y| gi * (1.0 - y * y)));
+            slots.add(*a, || g.zip_with(&nodes[i].value, |gi, y| gi * (1.0 - y * y)));
         }
         Op::Relu(a) => {
-            accumulate(
-                grads,
-                *a,
-                g.zip_with(&nodes[*a].value, |gi, x| if x > 0.0 { gi } else { 0.0 }),
-            );
+            slots.add(*a, || g.zip_with(&nodes[*a].value, |gi, x| if x > 0.0 { gi } else { 0.0 }));
         }
         Op::Sigmoid(a) => {
-            accumulate(grads, *a, g.zip_with(&nodes[i].value, |gi, s| gi * s * (1.0 - s)));
+            slots.add(*a, || g.zip_with(&nodes[i].value, |gi, s| gi * s * (1.0 - s)));
         }
         Op::Powf(a, p) => {
             let p = *p;
             let ga = g.zip_with(&nodes[*a].value, |gi, x| gi * p * x.powf(p - 1.0));
-            accumulate(grads, *a, ga);
+            slots.add(*a, || ga);
         }
         Op::SumAxis(a, axis) => {
             // Whether or not the axis was kept, `g` has the same
@@ -208,20 +266,20 @@ fn propagate(nodes: &[Node], i: usize, g: &Tensor, grads: &mut [Option<Tensor>])
             let shape = nodes[*a].value.shape();
             let mut kept = shape.to_vec();
             kept[*axis] = 1;
-            accumulate(grads, *a, g.clone().reshape(&kept).broadcast_to(shape));
+            slots.add(*a, || g.clone().reshape(&kept).broadcast_to(shape));
         }
         Op::Reshape(a) => {
-            accumulate(grads, *a, g.clone().reshape(nodes[*a].value.shape()));
+            slots.add(*a, || g.clone().reshape(nodes[*a].value.shape()));
         }
-        Op::Transpose(a) => accumulate(grads, *a, g.transpose()),
+        Op::Transpose(a) => slots.add(*a, || g.transpose()),
         Op::MatMul(a, b) => {
             // C = A·B  ⇒  dA = G·Bᵀ,  dB = Aᵀ·G  (docs/design.md §4).
             let (va, vb) = (&nodes[*a].value, &nodes[*b].value);
-            accumulate(grads, *a, g.matmul(&vb.transpose()));
-            accumulate(grads, *b, va.transpose().matmul(g));
+            slots.add(*a, || g.matmul_op(false, vb, true));
+            slots.add(*b, || va.matmul_op(true, g, false));
         }
-        Op::LogSoftmax(a) => accumulate(grads, *a, log_softmax_backward(&nodes[i].value, g)),
-        Op::Softmax(a) => accumulate(grads, *a, softmax_backward(&nodes[i].value, g)),
+        Op::LogSoftmax(a) => slots.add(*a, || log_softmax_backward(&nodes[i].value, g)),
+        Op::Softmax(a) => slots.add(*a, || softmax_backward(&nodes[i].value, g)),
         Op::Pick(a, cols) => {
             // Scatter each row's gradient back to the column it came from.
             let shape = nodes[*a].value.shape();
@@ -230,7 +288,7 @@ fn propagate(nodes: &[Node], i: usize, g: &Tensor, grads: &mut [Option<Tensor>])
             for (r, (&col, &gr)) in cols.iter().zip(g.data()).enumerate() {
                 ga.data_mut()[r * c + col] += gr;
             }
-            accumulate(grads, *a, ga);
+            slots.add(*a, || ga);
         }
     }
 }
@@ -327,9 +385,12 @@ impl Grads {
     ///
     /// # Panics
     ///
-    /// Panics if `v` belongs to a different tape.
+    /// Panics if `v` belongs to a different tape, or is a
+    /// [constant](Tape::constant): its gradient was never computed, and
+    /// answering zero would be wrong.
     pub fn wrt(&self, v: Var<'_>) -> Tensor {
         assert_eq!(self.tape_id, v.tape.id, "variable belongs to a different tape");
+        assert!(v.tape.nodes.borrow()[v.idx].needs_grad, "constants have no gradient");
         match self.grads.get(v.idx) {
             Some(Some(g)) => g.clone(),
             _ => Tensor::zeros(&v.shape()),
@@ -354,6 +415,28 @@ mod tests {
         let other = tape.var(Tensor::full(&[2, 3], 1.0));
         let x = tape.scalar(1.0);
         assert_eq!(x.backward().wrt(other), Tensor::zeros(&[2, 3]));
+    }
+
+    #[test]
+    fn constants_do_not_change_other_gradients() {
+        fn loss<'t>(x: Var<'t>, w: Var<'t>) -> Var<'t> {
+            let h = (x * 2.0).matmul(w).tanh();
+            (h * h).sum()
+        }
+        let (x, w) = (Tensor::full(&[2, 3], 0.1), Tensor::full(&[3, 2], 0.2));
+        let tape = Tape::new();
+        let wv = tape.var(w);
+        let full = loss(tape.var(x.clone()), wv).backward().wrt(wv);
+        let skipped = loss(tape.constant(x), wv).backward().wrt(wv);
+        assert_eq!(full, skipped);
+    }
+
+    #[test]
+    #[should_panic(expected = "constants have no gradient")]
+    fn asking_for_a_constants_gradient_panics() {
+        let tape = Tape::new();
+        let c = tape.constant(Tensor::scalar(1.0));
+        let _ = (tape.scalar(2.0) * c).backward().wrt(c);
     }
 
     #[test]
