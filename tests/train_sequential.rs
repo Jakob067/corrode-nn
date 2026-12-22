@@ -25,7 +25,7 @@ fn train(seed: u64, epochs: u64) -> (Sequential, Vec<f64>) {
         for (xb, yb) in Batches::shuffled(&x, &y, 32, &mut rng) {
             let tape = Tape::new();
             let params = model.bind(&tape);
-            let loss = model.forward(&params, tape.var(xb)).cross_entropy(&yb);
+            let loss = model.forward(&params, tape.constant(xb)).cross_entropy(&yb);
             let grads = loss.backward();
             let g: Vec<Tensor> = params.iter().map(|&p| grads.wrt(p)).collect();
             sgd_step_tensors(&mut model.params_mut(), &g, 0.3);

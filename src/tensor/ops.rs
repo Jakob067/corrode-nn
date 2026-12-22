@@ -113,7 +113,7 @@ macro_rules! impl_scalar_operands {
             type Output = Var<'t>;
 
             fn $method(self, rhs: f64) -> Var<'t> {
-                $trait::$method(self, self.tape.scalar(rhs))
+                $trait::$method(self, self.tape.constant(Tensor::scalar(rhs)))
             }
         }
 
@@ -121,7 +121,7 @@ macro_rules! impl_scalar_operands {
             type Output = Var<'t>;
 
             fn $method(self, rhs: Var<'t>) -> Var<'t> {
-                $trait::$method(rhs.tape.scalar(self), rhs)
+                $trait::$method(rhs.tape.constant(Tensor::scalar(self)), rhs)
             }
         }
     )*};

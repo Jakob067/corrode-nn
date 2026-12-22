@@ -46,7 +46,7 @@ fn train_epoch(
     for (x, y) in Batches::shuffled(&data.train_images, &data.train_labels, BATCH, rng) {
         let tape = Tape::new();
         let params = model.bind(&tape);
-        let loss = model.forward(&params, tape.var(x)).cross_entropy(&y);
+        let loss = model.forward(&params, tape.constant(x)).cross_entropy(&y);
         let grads = loss.backward();
         let g: Vec<Tensor> = params.iter().map(|&p| grads.wrt(p)).collect();
         opt.step(&mut model.params_mut(), &g);

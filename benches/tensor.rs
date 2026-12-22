@@ -52,14 +52,14 @@ fn mlp_small_step(c: &mut Criterion) {
             let t = Tape::new();
             let ps: Vec<_> =
                 params.iter().map(|(w, b)| (t.var(w.clone()), t.var(b.clone()))).collect();
-            let mut h = t.var(x.clone());
+            let mut h = t.constant(x.clone());
             for (l, &(w, b)) in ps.iter().enumerate() {
                 h = h.matmul(w.transpose()) + b;
                 if l + 1 < ps.len() {
                     h = h.tanh();
                 }
             }
-            let d = h - t.var(y.clone());
+            let d = h - t.constant(y.clone());
             let grads = (d * d).mean().backward();
             black_box(ps.iter().map(|&(w, _)| grads.wrt(w).sum_all()).sum::<f64>())
         });
@@ -80,7 +80,7 @@ fn mlp_mnist_step(c: &mut Criterion) {
             let t = Tape::new();
             let (vw1, vb1, vw2, vb2) =
                 (t.var(w1.clone()), t.var(b1.clone()), t.var(w2.clone()), t.var(b2.clone()));
-            let logits = (t.var(x.clone()).matmul(vw1) + vb1).relu().matmul(vw2) + vb2;
+            let logits = (t.constant(x.clone()).matmul(vw1) + vb1).relu().matmul(vw2) + vb2;
             let grads = logits.cross_entropy(&targets).backward();
             black_box(grads.wrt(vw1).sum_all() + grads.wrt(vw2).sum_all())
         });
