@@ -344,3 +344,26 @@ Finite differences show that gradients are right, not that the model is useful.
 `tests/train_transformer.rs` trains on random sequences that are repeated once.
 The current token says nothing about the next, so the second half can only be
 predicted by looking back. The model reaches over 95% there.
+
+## 9. Matmul on the GPU (milestone 7)
+
+`crates/corrode-wgpu` multiplies matrices on the GPU through wgpu. It is a
+separate crate, so the core library keeps building without a graphics stack.
+
+The shader works on 4 × 4 tiles: one invocation computes one tile of `C` and
+keeps it in registers over the whole `k` loop, the same idea as the CPU
+micro-kernel. Rows are stored as `vec4`s, so matrices are padded with zeros to
+multiples of 4.
+
+### Why this is not an autograd backend
+
+WebGPU's shading language has no `f64`, and this library is `f64` throughout,
+because its gradient checks need it (section 4). A real backend would need a
+generic element type, a device-aware tensor, and a shader for *every* op, since
+one CPU op in the middle of a step means copying back and forth.
+
+The measurements in `benchmarks.md` say it would not pay off here either. A
+submission takes about 1.3 ms however small the product is. A complete MNIST
+training step takes 0.5 ms on the CPU. The GPU wins from about n = 1024, or
+n = 2048 once copies are counted, and no model in this repository has matrices
+of that size.

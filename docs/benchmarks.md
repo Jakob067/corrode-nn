@@ -139,3 +139,22 @@ validation passes.
 A profile showed about 30% of the time in the broadcasting loop, which called
 a closure per element. Handling the last axis as one tight loop lets it
 vectorise. Forward values and gradients are unchanged.
+
+## Milestone 7: GPU matmul (2026-12-22)
+
+`cargo run --release -p corrode-wgpu --example compare`. Medians in ms for one
+n × n product. The CPU column is the milestone 5 kernel on 18 threads.
+
+| n | CPU, `f64` | GPU, `f32` | GPU with upload and download |
+|---|---|---|---|
+| 64 | 0.013 | 1.360 | 1.501 |
+| 128 | 0.087 | 1.356 | 1.584 |
+| 256 | 0.282 | 1.353 | 1.910 |
+| 512 | 0.702 | 1.325 | 3.909 |
+| 1024 | 3.997 | 2.614 | 6.487 |
+| 2048 | 26.838 | 10.186 | 20.794 |
+
+The precisions differ, so this compares two options and not two equal
+computations: an `f32` CPU kernel would be up to twice as fast. Below n = 512
+the GPU column is pure submission latency. At 2048 it reaches 1.7 TFLOP/s
+(`f32`), against 0.64 TFLOP/s (`f64`) on the CPU.
