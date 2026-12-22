@@ -7,7 +7,7 @@ Every optimisation commit adds a row *before* and *after* here.
 
 | | |
 |---|---|
-| CPU | Apple M5 Pro, 18 cores (benchmarks are single-threaded) |
+| CPU | Apple M5 Pro, 18 cores (single-threaded unless noted) |
 | RAM | 24 GiB |
 | OS | macOS 26.7.3 |
 | Rust | 1.100.1 stable, `--release` (default bench profile) |
@@ -83,3 +83,44 @@ matmul kernel is the bottleneck, as expected.
 
 This agrees with the 2.35 ms measured by the isolated step benchmark, so
 batching and evaluation add little on top of the matmuls.
+
+## Milestone 5: packed, parallel matmul (2026-12-22)
+
+`benches/tensor.rs`, run with `-- --warm-up-time 0.5 --measurement-time 2`.
+"Before" was measured again on the same day, right before the change. One
+thread means `RAYON_NUM_THREADS=1`. Design: `design.md` §7.
+
+### Matmul kernel
+
+| Size | Before (i-k-j) | Packed, 1 thread | Packed, 18 threads | Speed-up |
+|---|---|---|---|---|
+| 16 × 16 · 16 × 16 | 695 ns | 502 ns | 492 ns | 1.4× |
+| 64 × 64 · 64 × 64 | 25.2 µs | 13.3 µs | 13.1 µs | 1.9× |
+| 128 × 128 · 128 × 128 | 186 µs | 88.1 µs | 87.5 µs | 2.1× |
+| 256 × 256 · 256 × 256 | 1.80 ms | 636 µs | 280 µs | 6.4× |
+| 512 × 512 · 512 × 512 | 14.4 ms | 4.78 ms | 726 µs | 19.8× |
+| 64 × 784 · 784 × 128 | 704 µs | 296 µs | 156 µs | 4.5× |
+
+At 512 that is 18.6 → 56 GFLOP/s on one core and 370 GFLOP/s on all of them.
+Products up to 128 × 128 stay on one thread by design.
+
+### Training steps
+
+| Benchmark | Before | + packed kernel | + skip constants | + threads |
+|---|---|---|---|---|
+| `tensor_mlp_2-16-16-1_batch100_step` | 43.2 µs | 31.3 µs | 30.0 µs | 31.6 µs |
+| `tensor_mlp_784-128-10_batch64_step` | 2.20 ms | 910 µs | 647 µs | 497 µs |
+
+Packing all of `B` up front, which the threaded version needs, costs one
+thread about 10% on the MNIST step (647 → 705 µs).
+
+### MNIST end to end
+
+| | Before | 1 thread | 18 threads |
+|---|---|---|---|
+| per epoch | 2.13 s | 0.70 s | 0.49 s |
+| 10 epochs | 21.3 s | – | **4.9 s** |
+
+Losses and accuracies match the milestone 3 run to every printed digit. Threads
+help less here than at 512 × 512 because the batch is small. The rest of the
+step is copying parameters onto the tape, elementwise ops and the update.
