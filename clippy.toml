@@ -3,4 +3,4 @@
 avoid-breaking-exported-api = false
 
 # Proper nouns that are not code; ".." keeps clippy's default list.
-doc-valid-idents = ["PyTorch", "NumPy", "MNIST", "SplitMix64", ".."]
+doc-valid-idents = ["PyTorch", "NumPy", "MNIST", "SplitMix64", "WebGPU", ".."]
