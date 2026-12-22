@@ -231,7 +231,42 @@ impl<'t> Var<'t> {
         self.tape.push(value, Op::Transpose(self.idx))
     }
 
-    /// Matrix product `[M, K] · [K, N] → [M, N]`.
+    /// Reorders the axes, as [`Tensor::permute`]; backward applies the inverse
+    /// permutation.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `axes` is not a permutation of the axes.
+    pub fn permute(self, axes: &[usize]) -> Var<'t> {
+        let value = self.tape.with_value(self.idx, |a| a.permute(axes));
+        self.tape.push(value, Op::Permute(self.idx, axes.to_vec()))
+    }
+
+    /// Picks rows along the first axis, as [`Tensor::select_rows`]. On a
+    /// `[vocabulary, width]` table this is an embedding lookup.
+    ///
+    /// Backward: each row's gradient is added to the row it came from.
+    ///
+    /// ```
+    /// use corrode_nn::tensor::{Tape, Tensor};
+    ///
+    /// let t = Tape::new();
+    /// let table = t.var(Tensor::new(vec![1.0, 2.0, 3.0], &[3, 1]));
+    /// let picked = table.select_rows(&[2, 0, 2]);
+    /// assert_eq!(picked.value().data(), &[3.0, 1.0, 3.0]);
+    /// assert_eq!(picked.sum().backward().wrt(table).data(), &[1.0, 0.0, 2.0]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics on a 0-d tensor or an out-of-range index.
+    pub fn select_rows(self, rows: &[usize]) -> Var<'t> {
+        let value = self.tape.with_value(self.idx, |a| a.select_rows(rows));
+        self.tape.push(value, Op::SelectRows(self.idx, rows.to_vec()))
+    }
+
+    /// Matrix product `[M, K] · [K, N] → [M, N]`, batched over leading axes as
+    /// in [`Tensor::matmul`].
     ///
     /// Backward: `∂L/∂A = G·Bᵀ` and `∂L/∂B = Aᵀ·G`.
     ///
@@ -248,7 +283,7 @@ impl<'t> Var<'t> {
     ///
     /// # Panics
     ///
-    /// Panics unless both are 2-D with matching inner dimensions.
+    /// Panics if the shapes do not fit.
     pub fn matmul(self, rhs: Var<'t>) -> Var<'t> {
         self.assert_same_tape(rhs);
         let value =
@@ -414,6 +449,26 @@ mod tests {
         let t = Tape::new();
         let x = t.var(Tensor::new(vec![1.0, -2.0], &[2]));
         assert_eq!((x * x).sum().backward().wrt(x).data(), &[2.0, -4.0]);
+    }
+
+    #[test]
+    fn permute_gradcheck() {
+        // Not its own inverse, so confusing the two directions would show.
+        assert_gradients(|_, x| wsum(x[0].permute(&[2, 0, 1])), &[randn(&[2, 3, 4], 1)]);
+    }
+
+    #[test]
+    fn select_rows_gradcheck_with_repeats() {
+        assert_gradients(|_, x| wsum(x[0].select_rows(&[3, 1, 1, 0])), &[randn(&[4, 2], 1)]);
+    }
+
+    #[test]
+    fn batched_matmul_gradcheck() {
+        fn f<'t>(_: &'t Tape, x: &[Var<'t>]) -> Var<'t> {
+            wsum(x[0].matmul(x[1]))
+        }
+        assert_gradients(f, &[randn(&[2, 3, 4], 1), randn(&[2, 4, 2], 2)]);
+        assert_gradients(f, &[randn(&[2, 2, 3, 4], 3), randn(&[4, 2], 4)]);
     }
 
     #[test]

@@ -17,7 +17,7 @@ pass is checked against finite differences.
 | 3 | MLP + MNIST | done |
 | 4 | Optimizers: SGD (momentum), Adam | done |
 | 5 | Performance: rayon, blocked matmul, benchmarks | done |
-| 6 | Tiny char-level Transformer | planned |
+| 6 | Tiny char-level Transformer | done |
 | 7 | Optional wgpu backend | maybe |
 
 ## Quick look
@@ -46,6 +46,13 @@ M5 Pro):
 ```bash
 scripts/fetch_mnist.sh
 cargo run --release --example mnist
+```
+
+Train a character-level Transformer on this crate's own source code and let it
+write some more (about 80 s, no download needed):
+
+```bash
+cargo run --release --example char_transformer
 ```
 
 ## What's inside (milestone 1)
@@ -107,6 +114,14 @@ let dw = grads.wrt(w); // shape [3, 5]
   Results are bit-for-bit identical for any number of threads.
 * `Tape::constant` – leaves without gradients, so that no work is spent on the
   gradient of the training data.
+
+## What's inside (milestone 6)
+
+* `nn::transformer` – a GPT-style decoder: causal multi-head attention,
+  layer norm, learned positions, and sampling with a temperature.
+* `tensor` – batched matmul, `permute` and `select_rows` (embedding lookup).
+* `datasets::text` – character vocabulary and training windows.
+* `nn::optim::warmup_cosine` – learning-rate schedule.
 
 ## Design
 

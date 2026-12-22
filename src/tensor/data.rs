@@ -1,8 +1,16 @@
 //! The dense [`Tensor`] value type and its (non-differentiable) kernels.
 
-use super::gemm::{MatRef, gemm};
-use super::shape::{broadcast_shapes, broadcast_strides, numel, odometer};
+use rayon::prelude::*;
+
+use super::gemm::{GRAIN, MatRef, gemm};
+use super::shape::{broadcast_shapes, broadcast_strides, numel, runs, strides};
 use crate::rng::Rng;
+
+/// A row-major matrix, read as its transpose if `transpose` is set.
+fn view(data: &[f64], rows: usize, cols: usize, transpose: bool) -> MatRef<'_> {
+    let x = MatRef::new(data, rows, cols);
+    if transpose { x.t() } else { x }
+}
 
 /// A dense n-dimensional array of `f64` in contiguous row-major order.
 ///
@@ -154,7 +162,16 @@ impl Tensor {
         let sa = broadcast_strides(&self.shape, &shape);
         let sb = broadcast_strides(&other.shape, &shape);
         let mut data = Vec::with_capacity(numel(&shape));
-        odometer(&shape, [&sa, &sb], |[i, j]| data.push(f(self.data[i], other.data[j])));
+        let n = shape.last().copied().unwrap_or(1);
+        runs(&shape, [&sa, &sb], |[i, j], steps| {
+            let (a, b) = (&self.data[i..], &other.data[j..]);
+            match steps {
+                [1, 1] => data.extend(a[..n].iter().zip(&b[..n]).map(|(&a, &b)| f(a, b))),
+                [1, 0] => data.extend(a[..n].iter().map(|&a| f(a, b[0]))),
+                [0, 1] => data.extend(b[..n].iter().map(|&b| f(a[0], b))),
+                [p, q] => data.extend((0..n).map(|e| f(a[e * p], b[e * q]))),
+            }
+        });
         Tensor { shape, data }
     }
 
@@ -172,7 +189,14 @@ impl Tensor {
         );
         let s = broadcast_strides(&self.shape, shape);
         let mut data = Vec::with_capacity(numel(shape));
-        odometer(shape, [&s], |[i]| data.push(self.data[i]));
+        let n = shape.last().copied().unwrap_or(1);
+        runs(shape, [&s], |[i], [step]| {
+            if step == 0 {
+                data.extend(std::iter::repeat_n(self.data[i], n));
+            } else {
+                data.extend_from_slice(&self.data[i..i + n]);
+            }
+        });
         Tensor { shape: shape.to_vec(), data }
     }
 
@@ -207,8 +231,18 @@ impl Tensor {
         );
         let s = broadcast_strides(shape, &self.shape);
         let mut out = vec![0.0; numel(shape)];
-        let mut src = self.data.iter();
-        odometer(&self.shape, [&s], |[t]| out[t] += src.next().copied().unwrap_or_default());
+        let n = self.shape.last().copied().unwrap_or(1);
+        let mut src = self.data.chunks_exact(n.max(1));
+        runs(&self.shape, [&s], |[t], [step]| {
+            let run = src.next().unwrap_or_default();
+            if step == 0 {
+                out[t] += run.iter().sum::<f64>();
+            } else {
+                for (o, x) in out[t..t + n].iter_mut().zip(run) {
+                    *o += x;
+                }
+            }
+        });
         Tensor { shape: shape.to_vec(), data: out }
     }
 
@@ -278,7 +312,46 @@ impl Tensor {
         Tensor { shape, data }
     }
 
-    /// Matrix product of two 2-D tensors: `[M, K] · [K, N] → [M, N]`.
+    /// Reorders the axes: axis `d` of the result is axis `axes[d]` of `self`.
+    ///
+    /// ```
+    /// use corrode_nn::tensor::Tensor;
+    ///
+    /// let t = Tensor::zeros(&[2, 3, 4]);
+    /// assert_eq!(t.permute(&[1, 2, 0]).shape(), &[3, 4, 2]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if `axes` is not a permutation of `0..ndim`.
+    pub fn permute(&self, axes: &[usize]) -> Tensor {
+        let mut sorted = axes.to_vec();
+        sorted.sort_unstable();
+        assert!(
+            sorted.iter().copied().eq(0..self.ndim()),
+            "{axes:?} is not a permutation of the axes of shape {:?}",
+            self.shape
+        );
+        let s = strides(&self.shape);
+        let shape: Vec<usize> = axes.iter().map(|&a| self.shape[a]).collect();
+        let from: Vec<usize> = axes.iter().map(|&a| s[a]).collect();
+        let mut data = Vec::with_capacity(self.numel());
+        let n = shape.last().copied().unwrap_or(1);
+        runs(&shape, [&from], |[i], [step]| {
+            if step == 1 {
+                data.extend_from_slice(&self.data[i..i + n]);
+            } else {
+                data.extend((0..n).map(|e| self.data[i + e * step]));
+            }
+        });
+        Tensor { shape, data }
+    }
+
+    /// Matrix product: `[M, K] · [K, N] → [M, N]`, batched over leading axes.
+    ///
+    /// Either both operands have the same leading axes
+    /// (`[.., M, K] · [.., K, N]`, one product per batch entry), or the right
+    /// one is a single matrix applied to every entry (`[.., M, K] · [K, N]`).
     ///
     /// Uses a cache-blocked kernel with packing (`docs/design.md` §7).
     ///
@@ -292,32 +365,69 @@ impl Tensor {
     ///
     /// # Panics
     ///
-    /// Panics unless both are 2-D with matching inner dimensions.
+    /// Panics if the shapes do not fit either form.
     pub fn matmul(&self, other: &Tensor) -> Tensor {
         self.matmul_op(false, other, false)
     }
 
-    /// `op(self) · op(other)`, where `op` transposes if its flag is set. The
-    /// kernel reads transposed operands in place, so the backward pass of
-    /// matmul needs no transposed copies.
+    /// Splits a shape into leading axes, rows and columns.
+    fn matrix_dims(&self) -> (&[usize], usize, usize) {
+        match &self.shape[..] {
+            [lead @ .., r, c] => (lead, *r, *c),
+            _ => panic!("matmul shape mismatch: {:?} has fewer than 2 axes", self.shape),
+        }
+    }
+
+    /// `op(self) · op(other)`, where `op` swaps the last two axes if its flag
+    /// is set. The kernel reads transposed operands in place, so the backward
+    /// pass of matmul needs no transposed copies.
     pub(crate) fn matmul_op(&self, t_self: bool, other: &Tensor, t_other: bool) -> Tensor {
+        let (lead_a, ra, ca) = self.matrix_dims();
+        let (lead_b, rb, cb) = other.matrix_dims();
+        let (m, k) = if t_self { (ca, ra) } else { (ra, ca) };
+        let (k2, n) = if t_other { (cb, rb) } else { (rb, cb) };
+        // A single right-hand matrix sees the batch as one tall matrix.
+        let shared = lead_b.is_empty() && !t_self;
         assert!(
-            self.ndim() == 2 && other.ndim() == 2,
+            k == k2 && (shared || lead_a == lead_b),
             "matmul shape mismatch: {:?} · {:?}",
             self.shape,
             other.shape
         );
-        let dims = |x: &Tensor, transpose| {
-            let (rows, cols) = (x.shape[0], x.shape[1]);
-            if transpose { (cols, rows) } else { (rows, cols) }
-        };
-        let ((m, k), (k2, n)) = (dims(self, t_self), dims(other, t_other));
-        assert!(k == k2, "matmul shape mismatch: {:?} · {:?}", self.shape, other.shape);
-        let a = MatRef::new(&self.data, self.shape[0], self.shape[1]);
-        let b = MatRef::new(&other.data, other.shape[0], other.shape[1]);
-        let mut out = vec![0.0; m * n];
-        gemm(if t_self { a.t() } else { a }, if t_other { b.t() } else { b }, &mut out);
-        Tensor { shape: vec![m, n], data: out }
+        let batch = numel(lead_a);
+        let mut out = vec![0.0; batch * m * n];
+        if shared {
+            let a = MatRef::new(&self.data, batch * ra, ca);
+            gemm(a, view(&other.data, rb, cb, t_other), &mut out);
+        } else if !out.is_empty() && k > 0 {
+            let one = |((c, a), b): ((&mut [f64], &[f64]), &[f64])| {
+                gemm(view(a, ra, ca, t_self), view(b, rb, cb, t_other), c);
+            };
+            // One task per GRAIN of work, as inside a single large product.
+            let min = (GRAIN / (m * k * n)).max(1);
+            out.par_chunks_exact_mut(m * n)
+                .zip(self.data.par_chunks_exact(ra * ca))
+                .zip(other.data.par_chunks_exact(rb * cb))
+                .with_min_len(min)
+                .for_each(one);
+        }
+        let mut shape = lead_a.to_vec();
+        shape.extend([m, n]);
+        Tensor { shape, data: out }
+    }
+
+    /// Gradient of `self · other` with respect to `other`, given the upstream
+    /// gradient `g`: `Aᵀ·G`, summed over the batch if `other` was shared.
+    pub(crate) fn matmul_rhs_grad(&self, other: &Tensor, g: &Tensor) -> Tensor {
+        if other.ndim() > 2 || self.ndim() == 2 {
+            return self.matmul_op(true, g, false);
+        }
+        // Stacked as tall matrices, Aᵀ·G sums over the batch by itself.
+        let (k, n) = (other.shape[0], other.shape[1]);
+        let mut out = vec![0.0; k * n];
+        let rows = numel(&self.shape[..self.ndim() - 1]);
+        gemm(MatRef::new(&self.data, rows, k).t(), MatRef::new(&g.data, rows, n), &mut out);
+        Tensor { shape: vec![k, n], data: out }
     }
 
     /// Adds `other` into `self` elementwise (gradient accumulation).
@@ -575,6 +685,51 @@ mod tests {
     #[should_panic(expected = "matmul shape mismatch")]
     fn matmul_rejects_bad_shapes() {
         let _ = Tensor::zeros(&[2, 3]).matmul(&Tensor::zeros(&[2, 3]));
+    }
+
+    #[test]
+    fn batched_matmul_is_one_product_per_entry() {
+        let mut rng = Rng::new(7);
+        let a = Tensor::randn(&[2, 3, 4, 5], &mut rng);
+        let b = Tensor::randn(&[2, 3, 5, 6], &mut rng);
+        let w = Tensor::randn(&[5, 6], &mut rng);
+        let entry = |x: &Tensor, e: usize| {
+            let (r, c) = (x.shape()[2], x.shape()[3]);
+            Tensor::new(x.data()[e * r * c..(e + 1) * r * c].to_vec(), &[r, c])
+        };
+        let (ab, aw) = (a.matmul(&b), a.matmul(&w));
+        assert_eq!((ab.shape(), aw.shape()), (&[2, 3, 4, 6][..], &[2, 3, 4, 6][..]));
+        for e in 0..6 {
+            assert!(entry(&ab, e).approx_eq(&entry(&a, e).matmul(&entry(&b, e)), 1e-12));
+            assert!(entry(&aw, e).approx_eq(&entry(&a, e).matmul(&w), 1e-12));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "matmul shape mismatch")]
+    fn batched_matmul_rejects_different_batches() {
+        let _ = Tensor::zeros(&[2, 3, 4]).matmul(&Tensor::zeros(&[3, 4, 5]));
+    }
+
+    #[test]
+    fn empty_matmuls_have_the_right_shape() {
+        assert_eq!(Tensor::zeros(&[0, 2, 3]).matmul(&Tensor::zeros(&[0, 3, 4])).numel(), 0);
+        let z = Tensor::zeros(&[2, 2, 0]).matmul(&Tensor::zeros(&[2, 0, 3]));
+        assert_eq!(z, Tensor::zeros(&[2, 2, 3]));
+    }
+
+    #[test]
+    fn permute_moves_axes() {
+        let t = Tensor::randn(&[2, 3, 4], &mut Rng::new(9));
+        let p = t.permute(&[2, 0, 1]);
+        assert_eq!(p.get(&[3, 1, 2]), t.get(&[1, 2, 3]));
+        assert_eq!(t.permute(&[0, 2, 1]), t.transpose());
+    }
+
+    #[test]
+    #[should_panic(expected = "not a permutation")]
+    fn permute_rejects_repeated_axes() {
+        let _ = Tensor::zeros(&[2, 2]).permute(&[0, 0]);
     }
 
     #[test]

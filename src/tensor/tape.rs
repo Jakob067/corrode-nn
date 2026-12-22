@@ -42,7 +42,11 @@ pub(crate) enum Op {
     Reshape(usize),
     /// Swap of the last two axes.
     Transpose(usize),
-    /// 2-D matrix product.
+    /// Axes reordered; see [`Tensor::permute`].
+    Permute(usize, Vec<usize>),
+    /// Rows chosen by index along the first axis.
+    SelectRows(usize, Vec<usize>),
+    /// Matrix product, possibly batched.
     MatMul(usize, usize),
     /// Log-softmax along the last axis.
     LogSoftmax(usize),
@@ -71,6 +75,8 @@ impl Op {
             | Op::SumAxis(a, _)
             | Op::Reshape(a)
             | Op::Transpose(a)
+            | Op::Permute(a, _)
+            | Op::SelectRows(a, _)
             | Op::LogSoftmax(a)
             | Op::Softmax(a)
             | Op::Pick(a, _) => f(*a),
@@ -272,11 +278,30 @@ fn propagate(slots: &mut Slots<'_>, i: usize, g: &Tensor) {
             slots.add(*a, || g.clone().reshape(nodes[*a].value.shape()));
         }
         Op::Transpose(a) => slots.add(*a, || g.transpose()),
+        Op::Permute(a, axes) => {
+            // The inverse permutation: axis d went to position axes⁻¹[d].
+            let mut inverse = vec![0; axes.len()];
+            for (to, &from) in axes.iter().enumerate() {
+                inverse[from] = to;
+            }
+            slots.add(*a, || g.permute(&inverse));
+        }
+        Op::SelectRows(a, rows) => slots.add(*a, || {
+            // A row used several times receives the sum of its gradients.
+            let mut ga = Tensor::zeros(nodes[*a].value.shape());
+            let n = ga.numel() / ga.shape()[0].max(1);
+            for (&r, src) in rows.iter().zip(g.data().chunks_exact(n.max(1))) {
+                for (d, s) in ga.data_mut()[r * n..(r + 1) * n].iter_mut().zip(src) {
+                    *d += s;
+                }
+            }
+            ga
+        }),
         Op::MatMul(a, b) => {
             // C = A·B  ⇒  dA = G·Bᵀ,  dB = Aᵀ·G  (docs/design.md §4).
             let (va, vb) = (&nodes[*a].value, &nodes[*b].value);
             slots.add(*a, || g.matmul_op(false, vb, true));
-            slots.add(*b, || va.matmul_op(true, g, false));
+            slots.add(*b, || va.matmul_rhs_grad(vb, g));
         }
         Op::LogSoftmax(a) => slots.add(*a, || log_softmax_backward(&nodes[i].value, g)),
         Op::Softmax(a) => slots.add(*a, || softmax_backward(&nodes[i].value, g)),

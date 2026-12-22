@@ -258,6 +258,25 @@ pub fn clip_grad_norm(grads: &mut [Tensor], max_norm: f64) -> f64 {
     norm
 }
 
+/// Learning rate at `step` for linear warm-up over `warmup` steps, then half
+/// a cosine from `max_lr` down to a tenth of it at step `total`.
+///
+/// ```
+/// use corrode_nn::nn::optim::warmup_cosine;
+///
+/// assert_eq!(warmup_cosine(0, 10, 100, 1.0), 0.1);
+/// assert_eq!(warmup_cosine(10, 10, 100, 1.0), 1.0);
+/// assert!((warmup_cosine(100, 10, 100, 1.0) - 0.1).abs() < 1e-12);
+/// ```
+pub fn warmup_cosine(step: usize, warmup: usize, total: usize, max_lr: f64) -> f64 {
+    if step < warmup {
+        return max_lr * (step + 1) as f64 / warmup as f64;
+    }
+    let progress = (step - warmup) as f64 / total.saturating_sub(warmup).max(1) as f64;
+    let cosine = f64::midpoint(1.0, (std::f64::consts::PI * progress.min(1.0)).cos());
+    max_lr * (0.1 + 0.9 * cosine)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

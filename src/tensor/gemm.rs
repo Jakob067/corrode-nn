@@ -14,7 +14,7 @@ const MC: usize = 96;
 const SMALL: usize = 8 * 8 * 8;
 /// Fewest multiply-adds worth handing to a thread (roughly 80 µs of work).
 /// With smaller pieces, waking threads costs more than they contribute.
-const GRAIN: usize = 1 << 21;
+pub(crate) const GRAIN: usize = 1 << 21;
 
 /// A borrowed matrix, possibly read as its transpose without copying.
 #[derive(Debug, Clone, Copy)]

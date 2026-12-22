@@ -1,8 +1,9 @@
-//! Datasets: small synthetic problems and MNIST.
+//! Datasets: small synthetic problems, MNIST and character-level text.
 
 mod batches;
 pub mod idx;
 pub mod mnist;
+pub mod text;
 
 use crate::rng::Rng;
 

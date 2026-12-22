@@ -102,6 +102,24 @@ pub(crate) fn odometer<const K: usize>(
     }
 }
 
+/// Like [`odometer`], but visits whole runs along the last axis: `f` gets
+/// the offsets where a run starts and the step between its elements, under
+/// each stride vector. Every run is `shape.last()` long (1 for a scalar).
+///
+/// Kernels turn the common steps 0 (repeat) and 1 (contiguous) into tight
+/// loops that vectorise, which per-element callbacks do not.
+pub(crate) fn runs<const K: usize>(
+    shape: &[usize],
+    strides: [&[usize]; K],
+    mut f: impl FnMut([usize; K], [usize; K]),
+) {
+    let Some(outer) = shape.len().checked_sub(1) else { return f([0; K], [0; K]) };
+    if shape[outer] > 0 {
+        let steps = strides.map(|s| s[outer]);
+        odometer(&shape[..outer], strides.map(|s| &s[..outer]), |start| f(start, steps));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

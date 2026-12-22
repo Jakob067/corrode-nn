@@ -286,3 +286,61 @@ computing it (`G·Wᵀ` in the first layer) was a third of all matmul work.
 `Tape::constant` marks such leaves. A node needs a gradient only if one of its
 parents does, and backward skips the rest. Asking for a constant's gradient
 panics, because returning zero would be wrong.
+
+## 8. A character-level Transformer (milestone 6)
+
+`nn::transformer` is a decoder-only language model in the style of GPT-2. Given
+characters `x_1 … x_T` it predicts, at every position, the next one.
+
+```text
+h = token_embedding[x] + position_embedding[0..T]
+repeat `layers` times:
+    h = h + attention(norm(h))
+    h = h + mlp(norm(h))            mlp: D → 4D, relu, 4D → D
+logits = linear(norm(h))
+```
+
+Only three new tensor ops were needed: batched matmul, `permute` and
+`select_rows` (embedding lookup, whose backward adds each row's gradient to the
+row it came from). Layer normalisation, attention and masking are composed from
+existing ops, so autograd derives their gradients.
+
+### Attention
+
+Each position emits a query `q`, a key `k` and a value `v`. Its output is an
+average of all values, weighted by how well its query matches their keys:
+
+```text
+attention(Q, K, V) = softmax(Q·Kᵀ / √d + mask) · V
+```
+
+*Scaling.* If the entries of `q` and `k` are independent with unit variance,
+`q·k` has variance `d`. Dividing by `√d` keeps the scores near unit scale;
+otherwise the softmax saturates and its gradient vanishes.
+
+*Causality.* The mask is `−∞` where a position would look at a later one and
+0 elsewhere. `e^(−∞) = 0`, so those weights are exactly zero. The diagonal is
+never masked, so every row keeps a finite maximum and the stable softmax of
+section 4 works unchanged. A test changes later tokens and checks that earlier
+logits stay bit-for-bit the same.
+
+*Heads.* The width is split into `H` parts that attend independently. With
+`permute` and `reshape` they become one more batch axis: `[B, H, T, D/H]`.
+
+### Keeping the signal in range
+
+*Layer norm* standardises each position's features and then applies a learned
+gain and bias. It is placed before each sub-layer ("pre-norm"), which leaves
+the residual path from input to output untouched by any nonlinearity.
+
+*Initialisation* is GPT-2's: weights `N(0, 0.02²)`, and the last layer of each
+residual branch divided by `√(2·layers)`, because that many branches add up. An
+untrained model therefore predicts almost uniformly, with a loss of
+`ln(vocabulary)`.
+
+### Does attention work?
+
+Finite differences show that gradients are right, not that the model is useful.
+`tests/train_transformer.rs` trains on random sequences that are repeated once.
+The current token says nothing about the next, so the second half can only be
+predicted by looking back. The model reaches over 95% there.
