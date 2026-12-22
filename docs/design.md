@@ -202,3 +202,38 @@ order is different every epoch but fully reproducible.
 
 Accuracy uses the arg-max of the logits. Softmax is monotonic, so it would
 not change which class wins and is skipped.
+
+## 6. Optimisers (milestone 4)
+
+An `Optimizer` owns its state (velocities, moment averages) in the order in
+which the model lists its parameters. The model stays plain data, and the tape
+knows nothing about optimisers.
+
+### Momentum
+
+`v ← μv + g`, `θ ← θ − lr·v`. The velocity is an exponentially weighted sum of
+past gradients. Components that keep their sign add up, to at most `1/(1 − μ)`
+times one gradient; components that flip sign cancel. In a narrow valley,
+where the largest stable `lr` is set by the steepest direction, this speeds up
+progress along the flat direction. When switching from plain SGD to `μ = 0.9`,
+divide `lr` by about 10 to keep the same effective step.
+
+### Adam
+
+Adam divides a running mean of the gradient by the root of a running mean of
+its square, elementwise. The step is therefore about `lr` for every parameter,
+whatever the scale of its gradient.
+
+Both averages start at zero and so are biased towards zero early on. With a
+constant gradient `g`, `m_t = (1 − β₁) Σ_s β₁^(t−s) g = (1 − β₁ᵗ) g`, so
+dividing by `1 − β₁ᵗ` removes the bias exactly; the same holds for `v`.
+
+Weight decay is *decoupled* (AdamW): it shrinks `θ` directly. Adding `wd·θ` to
+the gradient instead would send it through the division by `√v̂`, and
+parameters with large gradients would be decayed less.
+
+### Gradient clipping
+
+`clip_grad_norm` rescales all gradients by one factor if their joint norm is
+too large. It bounds the step after an unusual batch while keeping the
+direction.

@@ -15,7 +15,7 @@ pass is checked against finite differences.
 | 1 | Scalar autograd (micrograd-style) | done |
 | 2 | Tensor autograd (n-d tensors, broadcasting, matmul) | done |
 | 3 | MLP + MNIST | done |
-| 4 | Optimizers: SGD (momentum), Adam | planned |
+| 4 | Optimizers: SGD (momentum), Adam | done |
 | 5 | Performance: rayon, blocked matmul, benchmarks | planned |
 | 6 | Tiny char-level Transformer | planned |
 | 7 | Optional wgpu backend | maybe |
@@ -92,6 +92,12 @@ let dw = grads.wrt(w); // shape [3, 5]
   training-set statistics only, and a seeded mini-batch iterator.
 * `nn::linear`, `nn::sequential` – dense layers and layer stacks on the
   tensor engine; `nn::metrics` – classification accuracy.
+
+## What's inside (milestone 4)
+
+* `nn::optim` – SGD with momentum and Adam/AdamW behind one `Optimizer` trait,
+  plus gradient clipping by global norm. Try them with
+  `cargo run --release --example mnist -- 10 adam`.
 
 ## Design
 
